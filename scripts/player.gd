@@ -48,6 +48,7 @@ var crouching: bool = false
 var aiming: bool = false
 var slot: int = 2           # Start with Colt .45 ready
 var cd: float = 0.0
+var look_idle: float = 9.0
 var health: float = 100.0
 var armor: float = 100.0
 var stamina: float = 100.0
@@ -172,6 +173,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 	if ev is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var sens: float = 0.0018 if aiming else 0.0024
 		yaw -= ev.relative.x * sens
+		look_idle = 0.0
 		pitch = clampf(pitch - ev.relative.y * sens, -1.35, 1.15)
 	elif ev is InputEventMouseButton and ev.pressed:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
@@ -434,6 +436,15 @@ func _walk(delta: float) -> void:
 func _update_camera(delta: float) -> void:
 	var target_fov: float = 52.0 if aiming else (76.0 if (car != null and car.speed_kmh() > 60.0) else 70.0)
 	cam.fov = lerpf(cam.fov, target_fov, minf(1.0, delta * 9.0))
+	look_idle += delta
+	if car != null and look_idle > 1.4 and not dead:
+		var f: Vector3 = car.global_transform.basis.z
+		if car.linear_velocity.length() > 2.5 and car.forward_speed() < -2.0:
+			f = -f
+		var want_yaw: float = atan2(-f.x, -f.z)
+		var k: float = clampf(0.9 + car.linear_velocity.length() * 0.08, 0.9, 4.0)
+		yaw = lerp_angle(yaw, want_yaw, minf(1.0, delta * k))
+		pitch = lerpf(pitch, -0.20, minf(1.0, delta * 1.5))
 	var eye_y: float = 1.25 if crouching else 1.62
 	var cb := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch)
 	var shoulder_x: float = 0.58 if (aiming or cam_mode == 1) else (0.28 if car == null else 0.0)

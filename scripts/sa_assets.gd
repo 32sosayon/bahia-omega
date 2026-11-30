@@ -104,8 +104,15 @@ func get_texture(tex_name: String) -> Texture2D:
 	var tex: Texture2D = null
 	var path := data_dir.path_join("textures").path_join(key + ".png")
 	if FileAccess.file_exists(path):
-		var img := Image.load_from_file(path)
+		var img := Image.new()
+		var bytes := FileAccess.get_file_as_bytes(path)
+		var perr: int = img.load_png_from_buffer(bytes) if bytes.size() > 8 else ERR_FILE_CORRUPT
+		if perr != OK:
+			img = Image.load_from_file(path)
 		if img != null and not img.is_empty():
+			if OS.has_feature("mobile") and maxi(img.get_width(), img.get_height()) > 256:
+				var sc: float = 256.0 / float(maxi(img.get_width(), img.get_height()))
+				img.resize(maxi(1, int(img.get_width() * sc)), maxi(1, int(img.get_height() * sc)), Image.INTERPOLATE_BILINEAR)
 			var w: int = img.get_width()
 			var h: int = img.get_height()
 			var acc := Color(0, 0, 0, 1)

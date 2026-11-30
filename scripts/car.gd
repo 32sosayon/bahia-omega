@@ -68,12 +68,15 @@ func setup(p_spec: Dictionary, p_world, color_variant: int = -1) -> void:
 	collision_layer = 8
 	collision_mask = 1 | 2 | 4 | 8 | 16
 	continuous_cd = true
+	angular_damp = 0.9
+	linear_damp = 0.02
 	contact_monitor = true
 	max_contacts_reported = 6
 	body_entered.connect(_on_body_entered)
 
 	var pm := PhysicsMaterial.new()
-	pm.friction = 0.55
+	pm.friction = 0.18
+	pm.bounce = 0.0
 	physics_material_override = pm
 
 	var assets: SAAssets = world.assets if (world != null and world.get("assets") != null) else null

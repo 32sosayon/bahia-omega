@@ -1,22 +1,21 @@
 class_name TouchControls
 extends CanvasLayer
-## Controles tactiles: joystick izquierdo (WASD), arrastre derecho (camara), botones de accion.
+## Controles tactiles simples: joystick (izq), camara (arrastrar der), DISPARO, ACCION contextual,
+## SALTO/FRENO, TURBO y MENU (abre botones extra y los numeros de las tiendas).
 
-const BUTTONS := [
-	{"t": "DISPARO", "k": -1, "p": Vector2(0.86, 0.62), "r": 70.0},
-	{"t": "SALTO", "k": KEY_SPACE, "p": Vector2(0.74, 0.80), "r": 52.0},
-	{"t": "COCHE", "k": KEY_E, "p": Vector2(0.93, 0.80), "r": 52.0},
-	{"t": "CORRER", "k": KEY_SHIFT, "p": Vector2(0.62, 0.86), "r": 42.0},
-	{"t": "TIENDA", "k": KEY_B, "p": Vector2(0.50, 0.12), "r": 36.0},
-	{"t": "ATRACAR", "k": KEY_R, "p": Vector2(0.58, 0.12), "r": 36.0},
-	{"t": "MINAR", "k": KEY_Q, "p": Vector2(0.66, 0.12), "r": 36.0},
-	{"t": "PESCAR", "k": KEY_Z, "p": Vector2(0.74, 0.12), "r": 36.0},
-	{"t": "MOCHILA", "k": KEY_I, "p": Vector2(0.82, 0.12), "r": 36.0},
-	{"t": "DIARIO", "k": KEY_J, "p": Vector2(0.90, 0.12), "r": 36.0},
-	{"t": "PET", "k": KEY_P, "p": Vector2(0.96, 0.30), "r": 32.0},
-	{"t": "ARMA+", "k": KEY_PAGEUP, "p": Vector2(0.96, 0.42), "r": 32.0},
-	{"t": "HORA", "k": KEY_T, "p": Vector2(0.50, 0.26), "r": 30.0},
-	{"t": "MAPA", "k": KEY_M, "p": Vector2(0.58, 0.26), "r": 30.0},
+const MAIN := [
+	{"t": "DISPARO", "k": -1, "p": Vector2(0.88, 0.60), "r": 74.0},
+	{"t": "ACCION", "k": -2, "p": Vector2(0.76, 0.80), "r": 58.0},
+	{"t": "SALTO", "k": KEY_SPACE, "p": Vector2(0.93, 0.84), "r": 46.0},
+	{"t": "TURBO", "k": KEY_SHIFT, "p": Vector2(0.64, 0.88), "r": 40.0},
+	{"t": "MENU", "k": -3, "p": Vector2(0.96, 0.08), "r": 34.0},
+]
+const EXTRA := [
+	{"t": "MOCHILA", "k": KEY_I}, {"t": "DIARIO", "k": KEY_J}, {"t": "MASCOTA", "k": KEY_P},
+	{"t": "CAOS", "k": KEY_F3}, {"t": "CRASH", "k": KEY_F2}, {"t": "DMT", "k": KEY_F6},
+	{"t": "HORA", "k": KEY_T}, {"t": "MAPA", "k": KEY_M}, {"t": "ARMA", "k": -4},
+	{"t": "PESCAR", "k": KEY_Z}, {"t": "ROBAR", "k": KEY_R}, {"t": "MINAR", "k": KEY_Q},
+	{"t": "TIENDA", "k": KEY_B}, {"t": "CAMARA", "k": KEY_V},
 ]
 
 var _draw: Control
@@ -24,8 +23,11 @@ var _stick_id: int = -1
 var _stick_center := Vector2.ZERO
 var _stick_pos := Vector2.ZERO
 var _look_id: int = -1
-var _btn_touch: Dictionary = {}
+var _touch_btn: Dictionary = {}
 var _held: Dictionary = {}
+var _menu_on: bool = false
+var _btns: Array = []
+var _t: float = 0.0
 
 func _ready() -> void:
 	layer = 40
@@ -35,12 +37,38 @@ func _ready() -> void:
 	_draw.draw.connect(_on_draw)
 	add_child(_draw)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_rebuild()
 
 func _vp() -> Vector2:
 	return get_viewport().get_visible_rect().size
 
-func _btn_pos(b: Dictionary) -> Vector2:
-	return (b["p"] as Vector2) * _vp()
+func _life_menu() -> String:
+	var g = get_parent()
+	if g != null and g.get("life") != null:
+		return str(g.life.menu_open())
+	return ""
+
+func _rebuild() -> void:
+	var vp := _vp()
+	_btns.clear()
+	for b in MAIN:
+		_btns.append({"t": b["t"], "k": b["k"], "pos": (b["p"] as Vector2) * vp, "r": b["r"]})
+	if _menu_on:
+		for i in EXTRA.size():
+			var col: int = i % 7
+			var row: int = i / 7
+			_btns.append({"t": EXTRA[i]["t"], "k": EXTRA[i]["k"], "pos": Vector2(vp.x * (0.12 + 0.105 * col), vp.y * (0.10 + 0.14 * row)), "r": 36.0})
+	if _life_menu() != "":
+		for n in 8:
+			_btns.append({"t": str(n + 1), "k": KEY_1 + n, "pos": Vector2(vp.x * (0.22 + 0.075 * n), vp.y * 0.52), "r": 32.0})
+		_btns.append({"t": "X", "k": KEY_ESCAPE, "pos": Vector2(vp.x * 0.84, vp.y * 0.52), "r": 32.0})
+
+func _process(delta: float) -> void:
+	_t += delta
+	if _t > 0.25:
+		_t = 0.0
+		_rebuild()
+		_draw.queue_redraw()
 
 func _set_key(k: int, down: bool) -> void:
 	if k < 0 or bool(_held.get(k, false)) == down:
@@ -52,19 +80,50 @@ func _set_key(k: int, down: bool) -> void:
 	ev.pressed = down
 	Input.parse_input_event(ev)
 
-func _fire(down: bool) -> void:
+func _mouse_btn(idx: int, down: bool) -> void:
 	var ev := InputEventMouseButton.new()
-	ev.button_index = MOUSE_BUTTON_LEFT
+	ev.button_index = idx as MouseButton
 	ev.pressed = down
 	ev.position = _vp() * 0.5
 	ev.global_position = ev.position
 	Input.parse_input_event(ev)
 
 func _btn_at(pos: Vector2) -> int:
-	for i in BUTTONS.size():
-		if pos.distance_to(_btn_pos(BUTTONS[i])) <= float(BUTTONS[i]["r"]) * 1.15:
+	for i in range(_btns.size() - 1, -1, -1):
+		if pos.distance_to(_btns[i]["pos"]) <= float(_btns[i]["r"]) * 1.2:
 			return i
 	return -1
+
+func _press(bi: int, idx: int) -> void:
+	var b: Dictionary = _btns[bi]
+	var k: int = int(b["k"])
+	var rec: Dictionary = {"b": bi, "k": k}
+	if k == -1:
+		_mouse_btn(MOUSE_BUTTON_LEFT, true)
+	elif k == -2:
+		var g = get_parent()
+		var ck: int = KEY_E
+		if g != null and g.get("life") != null:
+			ck = g.life.context_key()
+		rec["k"] = ck
+		_set_key(ck, true)
+	elif k == -3:
+		_menu_on = not _menu_on
+		_rebuild()
+	elif k == -4:
+		_mouse_btn(MOUSE_BUTTON_WHEEL_UP, true)
+	else:
+		_set_key(k, true)
+	_touch_btn[idx] = rec
+
+func _release(idx: int) -> void:
+	var rec: Dictionary = _touch_btn[idx]
+	var k: int = int(rec["k"])
+	if k == -1:
+		_mouse_btn(MOUSE_BUTTON_LEFT, false)
+	elif k >= 0:
+		_set_key(k, false)
+	_touch_btn.erase(idx)
 
 func _input(ev: InputEvent) -> void:
 	var vp := _vp()
@@ -73,17 +132,7 @@ func _input(ev: InputEvent) -> void:
 		if st.pressed:
 			var bi: int = _btn_at(st.position)
 			if bi >= 0:
-				_btn_touch[st.index] = bi
-				var b: Dictionary = BUTTONS[bi]
-				if int(b["k"]) < 0:
-					_fire(true)
-				elif int(b["k"]) == KEY_PAGEUP:
-					var w := InputEventMouseButton.new()
-					w.button_index = MOUSE_BUTTON_WHEEL_UP
-					w.pressed = true
-					Input.parse_input_event(w)
-				else:
-					_set_key(int(b["k"]), true)
+				_press(bi, st.index)
 			elif st.position.x < vp.x * 0.45 and _stick_id < 0:
 				_stick_id = st.index
 				_stick_center = st.position
@@ -96,20 +145,15 @@ func _input(ev: InputEvent) -> void:
 				_apply_stick(Vector2.ZERO)
 			elif st.index == _look_id:
 				_look_id = -1
-			elif _btn_touch.has(st.index):
-				var b2: Dictionary = BUTTONS[int(_btn_touch[st.index])]
-				if int(b2["k"]) < 0:
-					_fire(false)
-				else:
-					_set_key(int(b2["k"]), false)
-				_btn_touch.erase(st.index)
+			elif _touch_btn.has(st.index):
+				_release(st.index)
 		get_viewport().set_input_as_handled()
 		_draw.queue_redraw()
 	elif ev is InputEventScreenDrag:
 		var sd := ev as InputEventScreenDrag
 		if sd.index == _stick_id:
 			_stick_pos = sd.position
-			var d: Vector2 = (_stick_pos - _stick_center)
+			var d: Vector2 = _stick_pos - _stick_center
 			if d.length() > 90.0:
 				_stick_pos = _stick_center + d.normalized() * 90.0
 			_apply_stick((_stick_pos - _stick_center) / 90.0)
@@ -136,12 +180,15 @@ func _on_draw() -> void:
 		var home := Vector2(_vp().x * 0.12, _vp().y * 0.74)
 		_draw.draw_circle(home, 80.0, Color(1, 1, 1, 0.07))
 		_draw.draw_string(font, home + Vector2(-26, 6), "MOVER", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.5))
-	for i in BUTTONS.size():
-		var b: Dictionary = BUTTONS[i]
-		var p: Vector2 = _btn_pos(b)
-		var on: bool = _btn_touch.values().has(i)
-		_draw.draw_circle(p, float(b["r"]), Color(0.9, 0.2, 0.6, 0.55) if on else Color(0.1, 0.05, 0.2, 0.45))
-		_draw.draw_arc(p, float(b["r"]), 0.0, TAU, 28, Color(0.0, 0.9, 1.0, 0.8), 2.0)
+	var active: Array = []
+	for rec in _touch_btn.values():
+		active.append(int(rec["b"]))
+	for i in _btns.size():
+		var b: Dictionary = _btns[i]
+		var p: Vector2 = b["pos"]
+		var on: bool = active.has(i)
+		_draw.draw_circle(p, float(b["r"]), Color(0.9, 0.2, 0.6, 0.6) if on else Color(0.1, 0.05, 0.2, 0.5))
+		_draw.draw_arc(p, float(b["r"]), 0.0, TAU, 28, Color(0.0, 0.9, 1.0, 0.85), 2.0)
 		var s: String = b["t"]
 		var w: float = font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
 		_draw.draw_string(font, p + Vector2(-w * 0.5, 5), s, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color.WHITE)

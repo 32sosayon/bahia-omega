@@ -96,6 +96,19 @@ var _trip_line_i: int = 0
 var _trip_dest: int = -1
 var _crash_nodes: Array = []
 var _tick: float = 0.0
+var _spd_prev: float = 0.0
+var _spd_t: float = 0.0
+var _ccam_t: float = -1.0
+var _ccam_pos := Vector3.ZERO
+var _death_t: float = -1.0
+var _death_style: int = 0
+var _death_pos := Vector3.ZERO
+var _body_rest := Vector3.ZERO
+var _chaos_t: float = 0.0
+var _chaos_kind: int = -1
+var _chaos_acc: float = 0.0
+var _meteors: Array = []
+const CHAOS_NAMES := ["LLUVIA DE METEORITOS", "LLUVIA DE CAJAS GIGANTES", "GRAVEDAD LUNAR"]
 var _clock: float = 0.0
 
 func _ready() -> void:
@@ -592,6 +605,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 			_start_trip(-1)
 		KEY_F2:
 			_spawn_crash_arena()
+		KEY_F3:
+			_start_chaos(-1)
 
 func _nearest_marker(r: float) -> Dictionary:
 	var pp: Vector3 = game.player.global_position
@@ -965,6 +980,9 @@ func _process(delta: float) -> void:
 	_update_pet(delta)
 	_update_fish(delta)
 	_update_trip(delta)
+	_update_crash_cam(delta)
+	_update_death(delta)
+	_update_chaos(delta)
 	_update_gulls(delta)
 	_assist(delta)
 	_enforce_weapons()
@@ -1152,3 +1170,233 @@ func _check_chapter() -> void:
 		if chapter < CHAPTERS.size():
 			get_tree().create_timer(3.5).timeout.connect(func():
 				game.toast(CHAPTERS[chapter]["t"] + " — " + CHAPTERS[chapter]["goal"]))
+
+
+# ------------------------------------------------------------------ contexto tactil
+func context_key() -> int:
+	var pl = game.player
+	if pl.car != null:
+		return KEY_E
+	var m: Dictionary = _nearest_marker(6.5)
+	if not m.is_empty():
+		match str(m["type"]):
+			"gun":
+				return KEY_B
+			"store":
+				return KEY_R
+			"bank":
+				return KEY_R
+			"dock":
+				return KEY_Z
+	if not _nearest_ore(3.2).is_empty():
+		return KEY_Q
+	if _fish_state != 0:
+		return KEY_Z
+	if _near_water():
+		return KEY_Z
+	return KEY_E
+
+func menu_open() -> String:
+	return _menu
+
+# ------------------------------------------------------------------ efectos
+func _real_dt(delta: float) -> float:
+	return delta / maxf(Engine.time_scale, 0.05)
+
+func _burst(pos: Vector3, col: Color, count: int, speed: float, life: float = 1.6) -> void:
+	var p := CPUParticles3D.new()
+	p.one_shot = true
+	p.emitting = true
+	p.amount = count
+	p.lifetime = life
+	p.explosiveness = 1.0
+	p.direction = Vector3.UP
+	p.spread = 180.0
+	p.initial_velocity_min = speed * 0.5
+	p.initial_velocity_max = speed
+	p.gravity = Vector3(0, -6.0, 0)
+	var sm := SphereMesh.new()
+	sm.radius = 0.09
+	sm.height = 0.18
+	sm.radial_segments = 6
+	sm.rings = 3
+	sm.material = _emissive(col, 3.5)
+	p.mesh = sm
+	add_child(p)
+	p.global_position = pos
+	get_tree().create_timer(life + 0.5, true, false, true).timeout.connect(p.queue_free)
+
+func _boom(pos: Vector3, radius: float = 5.0, power: float = 40.0) -> void:
+	if game.physics_mod != null:
+		game.physics_mod.spawn_explosion_fx(pos, radius)
+	if game.world != null and game.world.has_method("explode"):
+		game.world.explode(pos, radius, power)
+	game.player.on_explosion(pos, radius, power * 0.6)
+	game.play_sfx("explosion", -4.0, randf_range(0.8, 1.2))
+
+# ------------------------------------------------------------------ camara de choque
+func _update_crash_cam(delta: float) -> void:
+	var pl = game.player
+	var rdt: float = _real_dt(delta)
+	if pl.car != null and _ccam_t < 0.0 and _death_t < 0.0:
+		_spd_t += rdt
+		var spd: float = pl.car.linear_velocity.length()
+		if _spd_t >= 0.08:
+			_spd_t = 0.0
+			if _spd_prev > 13.0 and _spd_prev - spd > 8.5:
+				_ccam_t = 0.0
+				_ccam_pos = pl.car.global_position
+				game.toast("¡CRASH CAM!")
+				game.play_sfx("explosion", -9.0, 0.6)
+				_burst(_ccam_pos + Vector3(0, 1, 0), Color(1, 0.7, 0.1), 80, 9.0, 1.0)
+			_spd_prev = spd
+	elif pl.car == null:
+		_spd_prev = 0.0
+	if _ccam_t >= 0.0:
+		_ccam_t += rdt
+		var cam: Camera3D = pl.cam
+		var tgt: Vector3 = _ccam_pos
+		if pl.car != null and is_instance_valid(pl.car):
+			tgt = pl.car.global_position
+		var a: float = _ccam_t * 1.5 + 0.6
+		cam.global_position = tgt + Vector3(cos(a) * 6.5, 2.2 + _ccam_t * 0.6, sin(a) * 6.5)
+		cam.look_at(tgt + Vector3(0, 0.8, 0))
+		cam.fov = 58.0 - minf(_ccam_t, 1.5) * 8.0
+		Engine.time_scale = 0.28 if _ccam_t < 1.5 else lerpf(0.28, 1.0, clampf((_ccam_t - 1.5) / 0.6, 0.0, 1.0))
+		if _ccam_t > 2.1:
+			_ccam_t = -1.0
+			if _death_t < 0.0:
+				Engine.time_scale = 1.0
+
+# ------------------------------------------------------------------ muerte espectacular
+func _update_death(delta: float) -> void:
+	var pl = game.player
+	var rdt: float = _real_dt(delta)
+	if pl.dead and _death_t < 0.0:
+		_death_t = 0.0
+		_death_style = _rng.randi_range(0, 2)
+		_death_pos = pl.global_position
+		_body_rest = pl.body_root.position if pl.body_root != null else Vector3.ZERO
+		match _death_style:
+			0:
+				game.toast("MUERTE NEON: ¡fuegos artificiales!")
+			1:
+				game.toast("LA ENTIDAD TE RECLAMA...")
+				_say_tts("Todavia no es tu hora.", 0.55)
+				_add_portal(_death_pos + Vector3(0, 0.1, 0))
+			2:
+				game.toast("BIG BANG")
+				_boom(_death_pos + Vector3(2, 0, 0), 7.0, 30.0)
+	if _death_t >= 0.0:
+		_death_t += rdt
+		var t: float = _death_t
+		var cam: Camera3D = pl.cam
+		var up: float = 0.0
+		match _death_style:
+			0:
+				up = t * 2.2
+				_chaos_acc += rdt
+				if _chaos_acc > 0.3:
+					_chaos_acc = 0.0
+					_burst(_death_pos + Vector3(_rng.randf_range(-4, 4), 4.0 + _rng.randf_range(0, 5), _rng.randf_range(-4, 4)), Color.from_hsv(_rng.randf(), 0.9, 1.0), 90, 9.0, 1.5)
+			1:
+				up = t * t * 1.3
+			2:
+				up = t * 1.2
+				_chaos_acc += rdt
+				if _chaos_acc > 0.35:
+					_chaos_acc = 0.0
+					_boom(_death_pos + Vector3(_rng.randf_range(-6, 6), 0, _rng.randf_range(-6, 6)), 4.5, 12.0)
+		if pl.body_root != null:
+			pl.body_root.position = _body_rest + Vector3(0, up, 0)
+			pl.body_root.rotation.y += rdt * (6.0 if _death_style == 1 else 2.0)
+			if _death_style == 1:
+				pl.body_root.scale = Vector3.ONE * maxf(0.05, 1.0 - t * 0.28)
+			pl.body_root.visible = true
+		var a: float = t * 0.9 + 1.0
+		cam.global_position = _death_pos + Vector3(cos(a) * (6.0 + t * 1.5), 2.0 + t * 1.2 + up * 0.5, sin(a) * (6.0 + t * 1.5))
+		cam.look_at(_death_pos + Vector3(0, 1.0 + up * 0.6, 0))
+		Engine.time_scale = 0.3 if t < 2.6 else lerpf(0.3, 1.0, clampf((t - 2.6) / 0.8, 0.0, 1.0))
+		if not pl.dead or t > 4.5:
+			_death_t = -1.0
+			Engine.time_scale = 1.0
+			if pl.body_root != null:
+				pl.body_root.position = _body_rest
+				pl.body_root.scale = Vector3.ONE
+				pl.body_root.rotation.y = 0.0
+
+# ------------------------------------------------------------------ eventos de caos
+func _start_chaos(kind: int) -> void:
+	if _chaos_t > 0.0:
+		_chaos_t = 0.0
+		game.toast("Caos detenido")
+		return
+	_chaos_kind = kind if kind >= 0 else _rng.randi_range(0, CHAOS_NAMES.size() - 1)
+	_chaos_t = 18.0
+	_chaos_acc = 0.0
+	game.toast("¡CAOS!: " + CHAOS_NAMES[_chaos_kind] + " (F3 para parar)")
+	game.add_heat(40.0)
+
+func _update_chaos(delta: float) -> void:
+	for m in _meteors.duplicate():
+		var n: Node3D = m["n"]
+		if not is_instance_valid(n):
+			_meteors.erase(m)
+			continue
+		m["v"] = (m["v"] as Vector3) + Vector3(0, -28.0, 0) * delta
+		n.global_position += (m["v"] as Vector3) * delta
+		var gy: float = game._ground_at(n.global_position.x, n.global_position.z)
+		if n.global_position.y <= gy + 0.8 or n.global_position.y < -10.0:
+			_boom(n.global_position, 6.0, 38.0)
+			_burst(n.global_position, Color(1.0, 0.5, 0.1), 60, 8.0, 1.0)
+			n.queue_free()
+			_meteors.erase(m)
+	if _chaos_t <= 0.0:
+		return
+	_chaos_t -= delta
+	var pp: Vector3 = game.player.global_position
+	_chaos_acc -= delta
+	match _chaos_kind:
+		0:
+			if _chaos_acc <= 0.0:
+				_chaos_acc = 0.4
+				var mi := MeshInstance3D.new()
+				var sm := SphereMesh.new()
+				sm.radius = 0.9
+				sm.height = 1.8
+				sm.material = _emissive(Color(1.0, 0.45, 0.1), 4.0)
+				mi.mesh = sm
+				var lt := OmniLight3D.new()
+				lt.light_color = Color(1.0, 0.5, 0.1)
+				lt.omni_range = 14.0
+				mi.add_child(lt)
+				add_child(mi)
+				mi.global_position = pp + Vector3(_rng.randf_range(-45, 45), 70.0, _rng.randf_range(-45, 45))
+				_meteors.append({"n": mi, "v": Vector3(_rng.randf_range(-4, 4), -10.0, _rng.randf_range(-4, 4))})
+		1:
+			if _chaos_acc <= 0.0:
+				_chaos_acc = 0.5
+				var rb := RigidBody3D.new()
+				rb.mass = 400.0
+				var mi2 := MeshInstance3D.new()
+				var bm := BoxMesh.new()
+				bm.size = Vector3(2.2, 2.2, 2.2)
+				bm.material = _emissive(Color.from_hsv(_rng.randf(), 0.8, 1.0), 1.0)
+				mi2.mesh = bm
+				rb.add_child(mi2)
+				var cs := CollisionShape3D.new()
+				var bs := BoxShape3D.new()
+				bs.size = bm.size
+				cs.shape = bs
+				rb.add_child(cs)
+				add_child(rb)
+				rb.global_position = pp + Vector3(_rng.randf_range(-30, 30), 40.0, _rng.randf_range(-30, 30))
+				get_tree().create_timer(25.0).timeout.connect(rb.queue_free)
+		2:
+			var pl = game.player
+			if not pl.is_on_floor() and pl.velocity.y < 2.0:
+				pl.velocity.y += 7.2 * delta
+			if pl.car != null:
+				pl.car.apply_central_force(Vector3(0, pl.car.mass * 5.0, 0))
+	if _chaos_t <= 0.0:
+		game.toast("El caos termino")
