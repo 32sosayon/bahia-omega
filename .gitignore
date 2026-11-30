@@ -1,0 +1,4 @@
+gamedata/
+build/
+.godot/
+*.import

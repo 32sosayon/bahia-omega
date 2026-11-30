@@ -1,0 +1,611 @@
+class_name Player
+extends CharacterBody3D
+## Third-person GTA 6 / San Andreas Player with real 3D GPU-skinned GTA SA peds (27 skins),
+## bone-attached 3D GTA SA weapons, over-the-shoulder aim zoom, crouch/roll, social greet/taunt,
+## Grove Street homie recruitment, and vehicle driving.
+
+const PedAnimatorScript := preload("res://scripts/ped_animator.gd")
+
+const SLOTS := ["Bate", "Katana", "Colt 45", "Micro Uzi", "Escopeta", "AK-47", "Granada", "RPG", "Bloque"]
+const WEAPON_DEFS := [
+	{"name": "BATE",        "model": "bat",       "dmg": 34.0, "rate": 0.30, "range": 3.2,  "auto": false, "melee": true,  "sfx": "melee"},
+	{"name": "KATANA",      "model": "katana",    "dmg": 58.0, "rate": 0.25, "range": 3.8,  "auto": false, "melee": true,  "sfx": "melee"},
+	{"name": "COLT .45",    "model": "colt45",    "dmg": 32.0, "rate": 0.22, "range": 110.0,"auto": false, "melee": false, "sfx": "pistol"},
+	{"name": "MICRO UZI",   "model": "micro_uzi", "dmg": 20.0, "rate": 0.09, "range": 85.0, "auto": true,  "melee": false, "sfx": "smg"},
+	{"name": "ESCOPETA",    "model": "chromegun", "dmg": 24.0, "rate": 0.65, "range": 48.0, "auto": false, "melee": false, "sfx": "shotgun", "pellets": 6},
+	{"name": "AK-47",       "model": "ak47",      "dmg": 36.0, "rate": 0.11, "range": 130.0,"auto": true,  "melee": false, "sfx": "rifle"},
+	{"name": "GRANADA",     "model": "",          "dmg": 120.0,"rate": 0.85, "range": 35.0, "auto": false, "melee": false, "sfx": "melee",   "grenade": true},
+	{"name": "RPG",         "model": "rocketla",  "dmg": 220.0,"rate": 1.15, "range": 160.0,"auto": false, "melee": false, "sfx": "explosion","rocket": true},
+	{"name": "BLOQUE NEON", "model": "",          "dmg": 25.0, "rate": 0.20, "range": 9.0,  "auto": false, "melee": true,  "sfx": "melee",   "block": true}
+]
+const DEFAULT_SKINS := [
+	"fam1", "fam2", "fam3", "bmyri", "wmybmx", "ballas1", "ballas2", "ballas3",
+	"lsv1", "lsv2", "lsv3", "vla1", "vla2", "vla3", "triada", "triadb",
+	"lapd1", "sfpd1", "csher", "omyst", "bfyri", "hfyst", "bmydj", "wmyst", "hmyst", "bmycr", "sbmyst"
+]
+
+var game: Node
+var world
+var assets: SAAssets
+var cam: Camera3D
+var body_root: Node3D
+var ped_holder: Node3D
+var animator: RefCounted
+var weapon_attach: BoneAttachment3D
+var weapon_mesh_node: MeshInstance3D
+var muzzle_light: OmniLight3D
+var outline: MeshInstance3D
+
+var skins: Array[String] = []
+var skin_idx: int = 0
+var yaw: float = 0.0
+var pitch: float = -0.18
+var cam_dist: float = 4.6
+var cam_mode: int = 0       # 0 = GTA 6 Dynamic, 1 = Close Shoulder, 2 = First Person
+var first_person: bool = false
+var fly: bool = false
+var crouching: bool = false
+var aiming: bool = false
+var slot: int = 2           # Start with Colt .45 ready
+var cd: float = 0.0
+var health: float = 100.0
+var armor: float = 100.0
+var stamina: float = 100.0
+var last_hostile: float = -10.0
+var dead: bool = false
+var car: Car = null
+var enabled: bool = false
+var _fall_v: float = 0.0
+var _muzzle_t: float = 0.0
+var _turn_rate: float = 0.0
+var human: Humanoid = null
+
+func _ready() -> void:
+	collision_layer = 4
+	collision_mask = 1 | 8
+	floor_snap_length = 0.55
+	floor_max_angle = deg_to_rad(52)
+	add_to_group("player")
+	add_to_group("creature")
+
+	if world != null and world.get("assets") != null:
+		assets = world.assets
+	if assets != null:
+		var avail: Array = assets.port_data.get("availablePeds", [])
+		for s in avail:
+			skins.append(str(s))
+	if skins.is_empty():
+		for s in DEFAULT_SKINS:
+			skins.append(s)
+
+	var cs := CollisionShape3D.new()
+	var cap := CapsuleShape3D.new()
+	cap.radius = 0.35
+	cap.height = 1.80
+	cs.shape = cap
+	cs.position.y = 0.90
+	add_child(cs)
+
+	body_root = Node3D.new()
+	body_root.rotation.y = yaw + PI
+	add_child(body_root)
+	ped_holder = Node3D.new()
+	ped_holder.rotation.y = PI   # GTA skinned peds face -Z; rotate PI so local +Z is face
+	body_root.add_child(ped_holder)
+
+	if assets != null:
+		body_root.add_child(assets.create_contact_shadow(0.46, 0.46, 0.52))
+
+	muzzle_light = OmniLight3D.new()
+	muzzle_light.light_color = Color(1.0, 0.78, 0.35)
+	muzzle_light.light_energy = 4.2
+	muzzle_light.omni_range = 8.0
+	muzzle_light.shadow_enabled = false
+	muzzle_light.visible = false
+	body_root.add_child(muzzle_light)
+
+	_apply_skin(0)
+
+	cam = Camera3D.new()
+	cam.top_level = true
+	cam.far = 750.0
+	cam.fov = 70.0
+	add_child(cam)
+	cam.make_current()
+
+	outline = MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3.ONE * 1.02
+	var om := StandardMaterial3D.new()
+	om.albedo_color = Color(0.2, 0.95, 1.0, 0.24)
+	om.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	om.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bm.material = om
+	outline.mesh = bm
+	outline.top_level = true
+	add_child(outline)
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func current_skin_name() -> String:
+	if skins.is_empty():
+		return "FAM1"
+	return skins[skin_idx % skins.size()].to_upper()
+
+func current_weapon() -> Dictionary:
+	return WEAPON_DEFS[clampi(slot, 0, WEAPON_DEFS.size() - 1)]
+
+func _apply_skin(idx: int) -> void:
+	skin_idx = posmod(idx, maxi(1, skins.size()))
+	for c in ped_holder.get_children():
+		c.queue_free()
+	if human != null and is_instance_valid(human):
+		human.queue_free()
+	human = null
+	animator = null
+	weapon_attach = null
+	weapon_mesh_node = null
+
+	# Personajes originales: siempre Humanoid
+	human = Humanoid.new()
+	body_root.add_child(human)
+	human.build_from(Humanoid.player_look())
+	_refresh_weapon_mesh()
+
+func _refresh_weapon_mesh() -> void:
+	if weapon_mesh_node == null or assets == null:
+		return
+	var w: Dictionary = current_weapon()
+	var mname: String = str(w.get("model", ""))
+	if mname == "":
+		weapon_mesh_node.visible = false
+		return
+	var wm := assets.get_weapon_mesh(mname)
+	if wm != null:
+		weapon_mesh_node.mesh = wm
+		weapon_mesh_node.visible = true
+	else:
+		weapon_mesh_node.visible = false
+
+func _unhandled_input(ev: InputEvent) -> void:
+	if game != null and game.has_method("handle_menu_input") and game.handle_menu_input(ev):
+		return
+	if ev is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		var sens: float = 0.0018 if aiming else 0.0024
+		yaw -= ev.relative.x * sens
+		pitch = clampf(pitch - ev.relative.y * sens, -1.35, 1.15)
+	elif ev is InputEventMouseButton and ev.pressed:
+		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		elif ev.button_index == MOUSE_BUTTON_RIGHT and car == null and slot == 8:
+			_place()
+		elif ev.button_index == MOUSE_BUTTON_WHEEL_UP:
+			slot = posmod(slot - 1, WEAPON_DEFS.size())
+			_refresh_weapon_mesh()
+		elif ev.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			slot = posmod(slot + 1, WEAPON_DEFS.size())
+			_refresh_weapon_mesh()
+	elif ev is InputEventKey and ev.pressed and not ev.echo:
+		var k: int = ev.physical_keycode
+		if k >= KEY_1 and k <= KEY_9:
+			slot = k - KEY_1
+			_refresh_weapon_mesh()
+		match k:
+			KEY_ESCAPE:
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			KEY_E, KEY_F:
+				toggle_car()
+			KEY_V:
+				cam_mode = (cam_mode + 1) % 3
+				first_person = (cam_mode == 2)
+				var labels := ["GTA 6 DINAMICA", "HOMBRO CERCANO", "PRIMERA PERSONA"]
+				if game != null:
+					game.toast("Camara: " + labels[cam_mode])
+			KEY_C:
+				if car == null:
+					crouching = not crouching
+			KEY_ALT:
+				if car == null and is_on_floor() and animator != null:
+					animator.trigger_roll()
+			KEY_K:
+				_apply_skin(skin_idx + 1)
+				if game != null:
+					game.toast("Skin: " + current_skin_name())
+			KEY_G:
+				if car != null:
+					if game != null and game.has_method("play_sfx"):
+						game.play_sfx("horn", -8.0, 1.0)
+				else:
+					_social_interact(true)
+			KEY_H:
+				if car != null:
+					car.trigger_hydraulics()
+				else:
+					_social_interact(false)
+			KEY_Y:
+				_recruit_grove()
+			KEY_X:
+				_tip_npc()
+			KEY_F4:
+				fly = not fly
+				if game != null:
+					game.toast("Modo Vuelo: " + ("ON" if fly else "OFF"))
+			KEY_T:
+				if car != null:
+					car.global_transform = Transform3D(Basis(Vector3.UP, car.rotation.y), car.global_position + Vector3(0, 1.5, 0))
+					car.linear_velocity = Vector3.ZERO
+					car.angular_velocity = Vector3.ZERO
+				elif game != null and game.has_method("advance_time"):
+					game.advance_time()
+
+func _social_interact(friendly: bool) -> void:
+	var th := _aim(14.0, 16 | 1)
+	if th.is_empty() or not (th["collider"] is Mob):
+		if game != null:
+			game.toast("Apunta a un NPC cercano y pulsa [G] Saludar o [H] Provocar")
+		return
+	var m := th["collider"] as Mob
+	if m.dead_flag() or m.mind == null:
+		return
+	if friendly:
+		m.mind.on_player_greet()
+		if game != null:
+			game.toast("Saludaste a %s (%s)" % [m.mind.npc_name, m.mind.opinion_text()])
+	else:
+		m.mind.on_player_taunt()
+		if m.brain != null:
+			if m.kind in [Mob.Kind.COP, Mob.Kind.BALLAS, Mob.Kind.VAGOS, Mob.Kind.AZTECAS, Mob.Kind.TRIADS, Mob.Kind.GANG_A, Mob.Kind.GANG_B] or float(m.mind.traits.get("courage", 0.4)) > 0.65:
+				m.brain.target = self
+				m.brain.state = MobBrain.S.FIGHT if m.has_gun else MobBrain.S.CHASE
+				m.brain.t = 12.0
+			else:
+				m.brain.look_pos = global_position
+				m.brain.state = MobBrain.S.FLEE
+				m.brain.t = 7.0
+		if game != null:
+			game.toast("Provocaste a %s!" % m.mind.npc_name)
+
+func _tip_npc() -> void:
+	if car != null or game == null:
+		return
+	var th := _aim(12.0, 16 | 1)
+	if th.is_empty() or not (th["collider"] is Mob):
+		game.toast("Apunta a un NPC cercano y pulsa [X] para darle $50 de propina")
+		return
+	var m := th["collider"] as Mob
+	if m.dead_flag() or m.mind == null:
+		return
+	if int(game.get("cash")) < 50:
+		game.toast("No tienes suficiente dinero ($50)")
+		return
+	game.cash -= 50
+	m.mind.on_player_tip()
+	if game.has_method("play_sfx"):
+		game.play_sfx("cash", -7.0, 1.1)
+	game.toast("Le diste $50 a %s! Ahora te aprecia." % m.mind.npc_name)
+
+func _recruit_grove() -> void:
+	var count: int = 0
+	for n in get_tree().get_nodes_in_group("mob"):
+		var m := n as Mob
+		if m != null and not m.dead_flag() and m.kind == Mob.Kind.GROVE:
+			if m.global_position.distance_to(global_position) < 22.0 and m.brain != null:
+				m.brain.recruit_follow(self)
+				count += 1
+				if count >= 3:
+					break
+	if game != null:
+		if count > 0:
+			game.toast("Reclutados %d homies de Grove Street!" % count)
+		else:
+			game.toast("Acerca a miembros de Grove Street (verde) para reclutar con [Y]")
+
+func toggle_car() -> void:
+	if car != null:
+		force_exit_car(false)
+		return
+	var best: Car = null
+	var bd: float = 5.2
+	for c in get_tree().get_nodes_in_group("car"):
+		var cv := c as Car
+		if cv == null or cv.wrecked:
+			continue
+		var d: float = cv.global_position.distance_to(global_position)
+		if d < bd:
+			bd = d
+			best = cv
+	if best == null:
+		return
+	if best.driver == Car.Driver.AI or best.driver == Car.Driver.COP:
+		game.on_carjack(best)
+	car = best
+	car.driver = Car.Driver.PLAYER
+	body_root.visible = false
+	(get_child(0) as CollisionShape3D).set_deferred("disabled", true)
+	game.toast("%s  |  W/S Acelerar  Shift Nitro  Espacio Drift  H Hidraulica  E Salir" % str(car.spec.get("name", "Auto")))
+
+func force_exit_car(_wreck: bool = false) -> void:
+	if car == null:
+		return
+	var c := car
+	car = null
+	if is_instance_valid(c):
+		if c.driver == Car.Driver.PLAYER:
+			c.driver = Car.Driver.NONE
+		global_position = c.global_position + c.global_transform.basis.x * 2.4 + Vector3(0, 0.9, 0)
+	velocity = Vector3.ZERO
+	body_root.visible = true
+	(get_child(0) as CollisionShape3D).disabled = false
+
+func _physics_process(delta: float) -> void:
+	if _muzzle_t > 0.0:
+		_muzzle_t -= delta
+		if _muzzle_t <= 0.0:
+			muzzle_light.visible = false
+
+	if not enabled or dead:
+		_update_camera(delta)
+		return
+
+	if car != null:
+		aiming = false
+		if not is_instance_valid(car):
+			car = null
+			body_root.visible = true
+			(get_child(0) as CollisionShape3D).disabled = false
+		else:
+			global_position = car.global_position
+			if car.linear_velocity.length() > 3.2:
+				yaw = lerp_angle(yaw, car.rotation.y + PI, minf(1.0, delta * 2.0))
+	else:
+		var w: Dictionary = current_weapon()
+		var can_aim: bool = (not bool(w.get("melee", false))) and (not bool(w.get("block", false)))
+		aiming = can_aim and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+		_walk(delta)
+		cd -= delta
+		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and cd <= 0.0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			_use()
+	_update_camera(delta)
+	_update_outline()
+
+func _walk(delta: float) -> void:
+	var bas := Basis(Vector3.UP, yaw)
+	var dir := Vector3.ZERO
+	if Input.is_physical_key_pressed(KEY_W): dir -= bas.z
+	if Input.is_physical_key_pressed(KEY_S): dir += bas.z
+	if Input.is_physical_key_pressed(KEY_A): dir -= bas.x
+	if Input.is_physical_key_pressed(KEY_D): dir += bas.x
+	dir = dir.normalized()
+
+	var want_sprint: bool = Input.is_physical_key_pressed(KEY_SHIFT) and dir.length() > 0.1 and not aiming and not crouching and stamina > 4.0
+	if want_sprint:
+		stamina = maxf(0.0, stamina - 18.0 * delta)
+	else:
+		stamina = minf(100.0, stamina + 24.0 * delta)
+
+	var spd: float = 9.8 if want_sprint else (3.0 if (crouching or aiming) else 5.2)
+	var prev_yaw: float = body_root.rotation.y
+	if aiming:
+		var cam_fwd := -bas.z
+		body_root.rotation.y = lerp_angle(prev_yaw, atan2(cam_fwd.x, cam_fwd.z), minf(1.0, delta * 15.0))
+	elif dir.length() > 0.1:
+		body_root.rotation.y = lerp_angle(prev_yaw, atan2(dir.x, dir.z), minf(1.0, delta * 11.0))
+	_turn_rate = wrapf(body_root.rotation.y - prev_yaw, -PI, PI) / maxf(0.001, delta)
+
+	if fly:
+		var up: float = 0.0
+		if Input.is_physical_key_pressed(KEY_SPACE): up += 1.0
+		if Input.is_physical_key_pressed(KEY_CTRL): up -= 1.0
+		velocity = dir * spd * 3.0 + Vector3(0, up * 16.0, 0)
+	else:
+		velocity.x = dir.x * spd
+		velocity.z = dir.z * spd
+		if is_on_floor():
+			if _fall_v < -16.0:
+				damage((-_fall_v - 16.0) * 6.0, Vector3.ZERO)
+			_fall_v = 0.0
+			velocity.y = 7.4 if Input.is_physical_key_pressed(KEY_SPACE) else -0.5
+		else:
+			velocity.y = maxf(velocity.y - 20.5 * delta, -22.0)
+			_fall_v = velocity.y
+	move_and_slide()
+
+	if animator != null:
+		var w: Dictionary = current_weapon()
+		var holding_gun: bool = (not bool(w.get("melee", false))) and (not bool(w.get("block", false))) and (not bool(w.get("grenade", false)))
+		var is_2h: bool = str(w.get("model", "")) in ["ak47", "chromegun", "rocketla", "katana"]
+		var hspd: float = Vector2(velocity.x, velocity.z).length()
+		animator.update(delta, {
+			"speed": hspd,
+			"sprint": want_sprint,
+			"grounded": is_on_floor(),
+			"aiming": aiming,
+			"holding_gun": holding_gun,
+			"two_handed": is_2h,
+			"crouching": crouching,
+			"turn_rate": _turn_rate,
+			"mode": "aim" if aiming else ("run" if want_sprint else ("walk" if hspd > 0.35 else "idle"))
+		})
+	elif human != null:
+		var hspd: float = Vector2(velocity.x, velocity.z).length()
+		var amode: String = "aim" if aiming else ("run" if want_sprint else ("walk" if hspd > 0.35 else "idle"))
+		if crouching: amode = "hands_up"
+		human.animate(delta, hspd, amode)
+
+func _update_camera(delta: float) -> void:
+	var target_fov: float = 52.0 if aiming else (76.0 if (car != null and car.speed_kmh() > 60.0) else 70.0)
+	cam.fov = lerpf(cam.fov, target_fov, minf(1.0, delta * 9.0))
+	var eye_y: float = 1.25 if crouching else 1.62
+	var cb := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch)
+	var shoulder_x: float = 0.58 if (aiming or cam_mode == 1) else (0.28 if car == null else 0.0)
+	var target := global_position + Vector3(0, eye_y, 0) + cb.x * shoulder_x
+	if first_person and car == null:
+		cam.global_transform = Transform3D(cb, global_position + Vector3(0, eye_y, 0))
+		body_root.visible = false
+		return
+	if car == null and not dead:
+		body_root.visible = true
+	var base_d: float = 2.4 if aiming else (3.2 if cam_mode == 1 else cam_dist)
+	var dist: float = base_d * (1.65 if car != null else 1.0)
+	var to := target + cb.z * dist
+	var q := PhysicsRayQueryParameters3D.create(target, to, 1, [get_rid()])
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	var pos: Vector3 = to if hit.is_empty() else (hit["position"] as Vector3) - cb.z * 0.28
+	if game != null and game.get("physics_mod") != null:
+		pos += cb * game.physics_mod.camera_shake_offset()
+	cam.global_transform = Transform3D(cb, pos)
+
+func _aim(dist: float, mask: int = 1 | 2 | 8 | 16) -> Dictionary:
+	var from := cam.global_position
+	var to := from - cam.global_transform.basis.z * dist
+	var ex: Array[RID] = [get_rid()]
+	var q := PhysicsRayQueryParameters3D.create(from, to, mask, ex)
+	return get_world_3d().direct_space_state.intersect_ray(q)
+
+func _target_block(place: bool) -> Variant:
+	var hit := _aim(9.0 + cam_dist, 1)
+	if hit.is_empty():
+		return null
+	var p: Vector3 = hit["position"]
+	var n: Vector3 = hit["normal"]
+	if p.distance_to(global_position) > 9.0:
+		return null
+	var q := p + n * (0.5 if place else -0.5)
+	return Vector3i(floori(q.x), floori(q.y), floori(q.z))
+
+func _update_outline() -> void:
+	var b = _target_block(false) if car == null and slot == 8 else null
+	outline.visible = b != null
+	if b != null:
+		outline.global_position = Vector3(b) + Vector3(0.5, 0.5, 0.5)
+
+func _use() -> void:
+	var fwd := -cam.global_transform.basis.z
+	var w: Dictionary = current_weapon()
+	cd = float(w.get("rate", 0.22))
+	var sfx: String = str(w.get("sfx", "pistol"))
+	if game != null and game.has_method("play_sfx"):
+		game.play_sfx(sfx, -7.5, randf_range(0.93, 1.08))
+
+	if bool(w.get("grenade", false)):
+		_throw(false, fwd)
+		return
+	if bool(w.get("rocket", false)):
+		if animator != null:
+			animator.trigger_recoil()
+		_throw(true, fwd)
+		return
+	if bool(w.get("melee", false)):
+		if animator != null:
+			animator.trigger_punch()
+		var hit := _aim(float(w.get("range", 3.5)) + cam_dist, 16)
+		if not hit.is_empty() and hit["collider"] is Mob:
+			last_hostile = Time.get_ticks_msec() / 1000.0
+			(hit["collider"] as Mob).damage(float(w.get("dmg", 35.0)), fwd * 5.0 + Vector3(0, 2, 0))
+			return
+		var oh := _aim(4.8 + cam_dist, 1)
+		if not oh.is_empty() and world.hit_object(oh["collider"], fwd):
+			game.on_block_broken(oh["position"])
+		return
+
+	# Firearms
+	if animator != null:
+		animator.trigger_recoil()
+	muzzle_light.position = Vector3(0.25, 1.38, 0.72)
+	muzzle_light.visible = true
+	_muzzle_t = 0.05
+	var pellets: int = int(w.get("pellets", 1))
+	var dmg: float = float(w.get("dmg", 30.0))
+	var rng_dist: float = float(w.get("range", 120.0))
+	for i in pellets:
+		var spread: float = (0.055 if pellets > 1 else (0.006 if aiming else 0.018))
+		var dir := (fwd + Vector3(randf_range(-spread, spread), randf_range(-spread, spread), randf_range(-spread, spread))).normalized()
+		_shoot_ray(dir, rng_dist, dmg)
+	game.on_gunshot(global_position)
+
+func _place() -> void:
+	if slot != 8:
+		return
+	var b = _target_block(true)
+	if b == null:
+		return
+	var bp: Vector3i = b
+	var me := Vector3i(floori(global_position.x), floori(global_position.y), floori(global_position.z))
+	if bp == me or bp == me + Vector3i(0, 1, 0):
+		return
+	world.set_block(bp, Blocks.NEON_CYAN)
+
+func _shoot_ray(dir: Vector3, dist: float, dmg: float) -> void:
+	var from := global_position + Vector3(0, 1.38, 0)
+	var ray_from := cam.global_position
+	var ray_to := ray_from + dir * dist
+	var q := PhysicsRayQueryParameters3D.create(ray_from, ray_to, 1 | 2 | 8 | 16, [get_rid()])
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	var end := ray_to
+	if not hit.is_empty():
+		end = hit["position"]
+		var c = hit["collider"]
+		if c is Mob:
+			(c as Mob).damage(dmg, dir * 5.5)
+		elif c is Car:
+			(c as Car).damage(dmg * 0.28)
+		elif c is RigidBody3D:
+			(c as RigidBody3D).apply_impulse(dir * 38.0, (end - (c as RigidBody3D).global_position))
+			if bool((c as Node).get_meta("explosive_barrel", false)) and game != null and game.get("physics_mod") != null:
+				game.physics_mod.damage_barrel(c as RigidBody3D, dmg)
+			elif c.has_method("damage"):
+				c.damage(dmg * 0.35)
+		elif c is StaticBody3D:
+			if game != null and game.get("physics_mod") != null:
+				game.physics_mod.spawn_impact_sparks(end, Color(1.0, 0.85, 0.45))
+			var p: Vector3 = end - (hit["normal"] as Vector3) * 0.5
+			var bp := Vector3i(floori(p.x), floori(p.y), floori(p.z))
+			if Blocks.fragile(world.get_block(bp)):
+				world.break_block(bp, dir * 4.0)
+	game.tracer(from, end, Color(1.0, 0.92, 0.55))
+
+func _throw(rocket: bool, fwd: Vector3) -> void:
+	last_hostile = Time.get_ticks_msec() / 1000.0
+	var p := Projectile.new()
+	p.rocket = rocket
+	p.world = world
+	p.game = game
+	get_parent().add_child(p)
+	p.global_position = global_position + Vector3(0, 1.55, 0) + fwd * 0.9
+	p.launch(fwd)
+
+func damage(amount: float, _dir: Vector3) -> void:
+	if dead:
+		return
+	if animator != null:
+		animator.trigger_flinch()
+	if armor > 0.0:
+		var abs_dmg: float = minf(armor, amount * 0.7)
+		armor -= abs_dmg
+		amount -= abs_dmg
+	health -= amount
+	if health <= 0.0:
+		health = 0.0
+		dead = true
+		force_exit_car()
+		if animator != null:
+			animator.update(0.5, {"dead": true})
+		game.on_player_died()
+
+func on_explosion(center: Vector3, radius: float, power: float) -> void:
+	var d: float = global_position.distance_to(center)
+	if d < radius:
+		damage((1.0 - d / radius) * power * 4.5, (global_position - center).normalized())
+
+func hit_by_vehicle(vel: Vector3, _car: Node) -> void:
+	damage(vel.length() * 2.6, vel.normalized())
+	velocity = vel * 0.75 + Vector3(0, 4.5, 0)
+
+func respawn(at: Vector3) -> void:
+	dead = false
+	health = 100.0
+	armor = 100.0
+	stamina = 100.0
+	global_position = at
+	velocity = Vector3.ZERO
+	body_root.visible = true
+	(get_child(0) as CollisionShape3D).disabled = false
