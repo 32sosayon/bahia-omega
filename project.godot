@@ -33,3 +33,6 @@ scaling_3d/scale=0.72
 anti_aliasing/quality/msaa_3d=0
 textures/vram_compression/import_etc2_astc=true
 
+
+[autoload]
+RadioCityAccess="*res://radio_city/access.gd"
