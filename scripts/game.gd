@@ -200,6 +200,8 @@ func _ready() -> void:
 	layer.add_child(hud)
 
 	_apply_visual_preset(visual_preset_idx)
+	if OS.has_feature("android") or DisplayServer.is_touchscreen_available():
+		add_child(preload("res://scripts/touch_controls.gd").new())
 	life = LifeScript.new()
 	life.game = self
 	add_child(life)
