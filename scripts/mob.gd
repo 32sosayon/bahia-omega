@@ -148,7 +148,9 @@ func _ready() -> void:
 		ped_holder.rotation.y = PI   # GTA skinned peds face -Z; rotate PI so local +Z is forward
 		body_root.add_child(ped_holder)
 
-		var built: Dictionary = {}  # always use original Humanoid characters
+		var built: Dictionary = {}   # peds reales con piel (modelos y texturas de gamedata/sa); si faltan, Humanoid
+		if assets != null:
+			built = assets.create_skinned_ped(model_name)
 		if not built.is_empty():
 			var ped_node: Node3D = built["root"]
 			ped_node.scale = Vector3(b_scale, h_scale, b_scale)

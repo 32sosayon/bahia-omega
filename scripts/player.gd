@@ -170,10 +170,26 @@ func _apply_skin(idx: int) -> void:
 	weapon_attach = null
 	weapon_mesh_node = null
 
-	# Personajes originales: siempre Humanoid
-	human = Humanoid.new()
-	body_root.add_child(human)
-	human.build_from(Humanoid.player_look())
+	# Ped real con esqueleto (modelo + textura de gamedata/sa); si no hay datos, Humanoid procedural
+	var built: Dictionary = {}
+	if assets != null and not skins.is_empty():
+		built = assets.create_skinned_ped(skins[skin_idx])
+	if not built.is_empty() and built.get("skeleton", null) != null:
+		ped_holder.add_child(built["root"] as Node3D)
+		var skel: Skeleton3D = built["skeleton"]
+		animator = PedAnimatorScript.new(skel, float(built.get("side_sign", 1.0)), float(built.get("base_pelvis_y", 0.93)))
+		weapon_attach = BoneAttachment3D.new()
+		weapon_attach.bone_name = "b_6"   # mano derecha
+		skel.add_child(weapon_attach)
+		weapon_mesh_node = MeshInstance3D.new()
+		weapon_mesh_node.scale = Vector3(0.68, 0.68, 0.68)
+		weapon_mesh_node.rotation = Vector3(0.0, PI * 0.5, 0.0)
+		weapon_mesh_node.position = Vector3(0.02, -0.22, -0.06)
+		weapon_attach.add_child(weapon_mesh_node)
+	else:
+		human = Humanoid.new()
+		body_root.add_child(human)
+		human.build_from(Humanoid.player_look())
 	_refresh_weapon_mesh()
 
 func _refresh_weapon_mesh() -> void:
