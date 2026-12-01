@@ -215,6 +215,10 @@ func _ready() -> void:
 	life = LifeScript.new()
 	life.game = self
 	add_child(life)
+	var interiors_node = preload("res://scripts/interiors.gd").new()   # interiores: [T] entrar/salir de tiendas y banco
+	add_child(interiors_node)
+	interiors_node.setup(self, life)
+	life.interiors = interiors_node
 	toast("🌴 GTA: Vice City x Leonida IA | [WASD] Mover | [E] Auto | [G/H] Hablar | [M] Mapa | [F8] Cambiar Look | [U] Spawn Auto")
 
 # ---------------------------------------------------------------- environment & GTA 6 look
@@ -1028,6 +1032,30 @@ func _debug_hooks() -> void:
 	if _started:
 		_post_frames += 1
 	var is_test: bool = _args.has("--selftest")
+	if _args.has("--interior") and _post_frames == 5 and life != null and life.interiors != null:
+		# prueba: entra al primer local, atraca y sale (comprueba posicion y dinero)
+		var im: Dictionary = {}
+		for mk in life._markers:
+			if str(mk["type"]) == "store":
+				im = mk
+				break
+		if not im.is_empty():
+			var ret: Vector3 = player.global_position
+			var cash0: int = cash
+			life.interiors.enter(im)
+			print("[interior] dentro=", life.interiors.inside, " y=", snappedf(player.global_position.y, 0.1))
+			_interior_probe = {"ret": ret, "cash0": cash0, "frame": _post_frames}
+	if not _interior_probe.is_empty():
+		var fr: int = _post_frames - int(_interior_probe["frame"])
+		if fr == 20:
+			print("[interior] suelo ok y=", snappedf(player.global_position.y, 0.2), " (debe ser ~900.6)")
+			life._finish_robbery(life.interiors._marker)
+		if fr == 40 and not _args.has("--interior-stay"):
+			life.interiors.leave()
+		if fr == 60:
+			var back: float = player.global_position.distance_to(_interior_probe["ret"])
+			print("[interior] vuelta a %.1f m del origen, dinero +%d, dentro=%s" % [back, cash - int(_interior_probe["cash0"]), str(life.interiors.inside)])
+			_interior_probe = {}
 	if _args.has("--events") and _post_frames == 60:
 		var before: int = get_tree().get_nodes_in_group("mob").size()
 		var cars_before: int = get_tree().get_nodes_in_group("car").size()
@@ -1076,6 +1104,7 @@ func _debug_hooks() -> void:
 		if _shot_path != "":
 			get_tree().quit()
 
+var _interior_probe: Dictionary = {}
 var _touch_started: bool = false
 var _touch_done: bool = true
 var touch_report: Dictionary = {}

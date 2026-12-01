@@ -72,6 +72,7 @@ var _menu: String = ""
 var _shop_type: String = ""
 var _spawned: bool = false
 var _markers: Array = []
+var interiors: Node = null   # interiors.gd (entrar a tiendas/banco)
 var _ores: Array = []
 var _portals: Array = []
 var _rng := RandomNumberGenerator.new()
@@ -577,6 +578,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		KEY_B:
 			var m: Dictionary = _nearest_marker(7.0)
+			if m.is_empty() and interiors != null and interiors.inside:
+				m = interiors._marker   # dentro del local también se compra/vende
 			if m.is_empty():
 				game.toast("Acercate a una tienda para comprar o vender [B]")
 			elif _menu == "shop":

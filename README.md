@@ -17,3 +17,4 @@ Los datos del mapa (`gamedata/`, ~450 MB) no estan en el repo. Ver Releases para
 - Nubes de cubos al estilo Craft (https://github.com/fogleman/craft, MIT, (c) Michael Fogleman); implementacion propia en `scripts/craft_clouds.gd`.
 - Bug: `SAMap._process` fallaba al leer un trozo ya descargado ("previously freed instance").
 - Herramientas de prueba en `tools/`: `car_test.gd` (mide aceleracion/frenada/giro/choque), `char_shot.gd` (captura del personaje), `clouds_test.gd`.
+- Interiores: [T] junto a una tienda 24/7, el banco o Ammu-Nation para entrar. Dentro: estantes, mostrador y dependiente que te mira y se asusta; mantener [R] cerca del mostrador = atraco (mas rapido que fuera); [B] compra/vende; [T] cerca de la puerta azul = salir. Codigo: `scripts/interiors.gd`.
