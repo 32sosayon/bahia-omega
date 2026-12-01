@@ -191,7 +191,10 @@ func build_from(p_look: Dictionary) -> void:
 	_sph(head, 0.112 * s, skin, Vector3(0, 0.1 * s, 0), Vector3(0.9, 1.1, 1.0))
 	_sph(head, 0.02 * s, skin.darkened(0.12), Vector3(0, 0.09 * s, 0.108 * s))     # nose
 	var hair: Color = look["hair"]
-	match int(look["hair_style"]):
+	var hstyle: int = int(look["hair_style"])
+	if not look["hat"] and _add_people_hair(hair, hstyle):
+		hstyle = -1
+	match hstyle:
 		1:
 			_sph(head, 0.118 * s, hair, Vector3(0, 0.125 * s, -0.012 * s), Vector3(0.95, 0.75, 1.05))
 		2:
@@ -238,7 +241,31 @@ func build_from(p_look: Dictionary) -> void:
 		else:
 			hip_r = hip
 			kn_r = kn
+	_apply_people_skin(skin)
 	position.y = 0.0
+
+const PeopleLib := preload("res://scripts/people.gd")
+
+## Pelo de mechones procedural (people.gd) en lugar de esferas; cuerpo con piel texturada.
+func _add_people_hair(hair: Color, style_i: int) -> bool:
+	var names := ["rapado", "corto", "largo", "rizado"]
+	var holder := Node3D.new()
+	head.add_child(holder)
+	holder.position = Vector3(0, 0.1 * s, 0)
+	holder.scale = Vector3.ONE * (0.56 * s)
+	holder.rotation.y = PI   # People mira a -Z, Humanoid a +Z
+	var spec := {"hair_col": hair, "style": names[clampi(style_i, 0, 3)], "hair_len": 0.12 if style_i == 0 else 0.5,
+		"beard": false, "seed": int(hair.r * 255.0) * 7 + style_i, "skin": look["skin"]}
+	var parts := {"spec": spec, "hair": holder, "stage": -1}
+	PeopleLib.set_hair_len(parts, float(spec["hair_len"]))
+	return true
+
+func _apply_people_skin(skin: Color) -> void:
+	var sm: StandardMaterial3D = PeopleLib.skin_material(skin)
+	for mi in find_children("*", "MeshInstance3D", true, false):
+		var m := (mi as MeshInstance3D).material_override as StandardMaterial3D
+		if m != null and (m.albedo_color.is_equal_approx(skin) or m.albedo_color.is_equal_approx(skin.darkened(0.12))):
+			(mi as MeshInstance3D).material_override = sm
 
 # ---------------------------------------------------------------- animation
 func flinch() -> void:

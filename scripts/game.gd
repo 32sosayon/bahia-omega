@@ -227,7 +227,7 @@ func _build_env() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.08
+	env.tonemap_exposure = 1.25
 	env.fog_enabled = true
 	env.fog_density = 0.00046
 	env.adjustment_enabled = true
@@ -301,7 +301,7 @@ void fragment() {
 	for lp in lamp_positions:
 		var ol := OmniLight3D.new()
 		ol.light_color = lp["col"]
-		ol.light_energy = lp["energy"]
+		ol.light_energy = float(lp["energy"]) * 1.25
 		ol.omni_range = lp["range"]
 		ol.shadow_enabled = false
 		ol.position = lp["pos"]
@@ -344,16 +344,16 @@ func _update_dynamic_daynight(delta: float) -> void:
 	sun.rotation = Vector3(-sin(ang) * 1.15 - 0.18, 0.72, 0.0)
 	var day: float = clampf(sin(ang) * 1.55 + 0.25, 0.0, 1.0)
 	var sunset: float = clampf(1.0 - absf(sin(ang)) * 2.4, 0.0, 1.0) * clampf(sin(ang) + 0.45, 0.0, 1.0)
-	sun.light_energy = 0.14 + day * 1.32
+	sun.light_energy = 0.55 + day * 1.0
 	sun.light_color = Color(0.55, 0.45, 0.85).lerp(Color(1.0, 0.95, 0.86), day).lerp(Color(1.0, 0.72, 0.44), sunset * 0.75)
-	bounce_light.light_energy = 0.16 + day * 0.18
+	bounce_light.light_energy = 0.34 + day * 0.14
 	bounce_light.light_color = Color(0.14, 0.24, 0.48).lerp(Color(0.58, 0.74, 0.96), day)
-	env.ambient_light_energy = 0.46 + day * 0.46
-	sky_mat.sky_top_color = Color(0.02, 0.03, 0.10).lerp(Color(0.16, 0.44, 0.88), day)
-	sky_mat.sky_horizon_color = Color(0.08, 0.06, 0.15).lerp(Color(0.72, 0.84, 0.96), day).lerp(Color(0.98, 0.58, 0.38), sunset * 0.85)
+	env.ambient_light_energy = 0.95 + day * 0.35
+	sky_mat.sky_top_color = Color(0.05, 0.07, 0.22).lerp(Color(0.16, 0.44, 0.88), day)
+	sky_mat.sky_horizon_color = Color(0.18, 0.14, 0.34).lerp(Color(0.72, 0.84, 0.96), day).lerp(Color(0.98, 0.58, 0.38), sunset * 0.85)
 	sky_mat.ground_horizon_color = sky_mat.sky_horizon_color.darkened(0.38)
 	sky_mat.ground_bottom_color = sky_mat.ground_horizon_color.darkened(0.50)
-	env.fog_light_color = sky_mat.sky_horizon_color.darkened(0.28 * (1.0 - day))
+	env.fog_light_color = sky_mat.sky_horizon_color.darkened(0.12 * (1.0 - day))
 	env.fog_density = lerpf(0.00058, 0.00038, day)
 	env.glow_enabled = day < 0.35 and (perf_mgr == null or perf_mgr.glow_ok)
 	var dark_dyn: bool = is_night_or_dusk()
@@ -1111,6 +1111,8 @@ func _count_surfaces(root: Node, acc: Dictionary, cat: String) -> void:
 				acc[k] = int(acc.get(k, 0)) + mi.mesh.get_surface_count()
 		_count_surfaces(c, acc, k)
 
+const MapaCompartidoLib := preload("res://mapa_compartido/mapa_compartido.gd")
+
 func _run_selftest() -> void:
 	var cars := get_tree().get_nodes_in_group("car")
 	var mobs := get_tree().get_nodes_in_group("mob")
@@ -1153,6 +1155,8 @@ func _run_selftest() -> void:
 		"weather": SARemasterScript.WEATHER_NAMES[remaster.weather] if remaster != null else "CLEAR",
 		"zone": current_zone_name()
 	}
+	var shared := MapaCompartidoLib.selftest("res://mapa_compartido/mapa_compartido.json", "bahia-omega")
+	report["mapa_compartido_huella"] = shared
 	# Diagnostico del mapa: ¿hay malla fusionada, donde esta y que hay bajo el jugador?
 	var rmi: MeshInstance3D = world._render_mi
 	report["render_mi"] = rmi != null

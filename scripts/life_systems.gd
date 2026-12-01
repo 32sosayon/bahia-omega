@@ -40,7 +40,7 @@ const CHAPTERS := [
 	 "lore": "Con lingotes y carbon se hace de todo: chalecos, joyas, canas. Los viejos del muelle lo saben."},
 	{"t": "Cap. 5 - El muelle", "goal": "Pesca 3 peces [Z cerca del mar]", "key": "fished",
 	 "lore": "'El mar guarda lo que la tierra olvida', decia tu tio. Algo grande rondaba la bahia."},
-	{"t": "Cap. 6 - La Entidad", "goal": "Cruza un portal DMT [anillo violeta o F6]", "key": "tripped",
+	{"t": "Cap. 6 - La Entidad", "goal": "Cruza un portal [anillo violeta o F6]", "key": "tripped",
 	 "lore": "Un anillo aparecio tras el apagon. Dentro, una voz: 'No eres el primero. Tu tio tampoco volvio igual.'"},
 	{"t": "Cap. 7 - Compania", "goal": "Adopta una mascota [P]", "key": "pet",
 	 "lore": "Nadie sobrevive solo en Omega. Un amigo de cuatro patas te cuidara la espalda."},
@@ -276,7 +276,7 @@ func _spawn_world() -> void:
 		var g := _make_gull()
 		add_child(g)
 		_gulls.append({"n": g, "a": _rng.randf() * TAU, "r": _rng.randf_range(18.0, 34.0), "h": _rng.randf_range(11.0, 20.0), "s": _rng.randf_range(0.25, 0.5)})
-	game.toast("Nuevo: [B] tienda  [R] atracar  [Q] minar  [Z] pescar  [I] craft  [J] diario  [P] mascota  [F6] DMT  [F2] crash")
+	game.toast("Nuevo: [B] tienda  [R] atracar  [Q] minar  [Z] pescar  [I] craft  [J] diario  [P] mascota  [F6] portal  [F2] crash")
 
 func _emissive(col: Color, e: float = 2.2) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -434,7 +434,7 @@ void fragment() {
 	lt.omni_range = 18.0
 	root.add_child(lt)
 	var lbl := Label3D.new()
-	lbl.text = "PORTAL DMT"
+	lbl.text = "PORTAL"
 	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	lbl.pixel_size = 0.012
 	lbl.font_size = 56
@@ -849,8 +849,15 @@ func _pet_press() -> void:
 
 # ------------------------------------------------------------------ DMT trip
 func _start_trip(dest: int) -> void:
+	# El efecto psicodelico (shader/audio/viaje) fue retirado a peticion del usuario: el portal ahora solo teletransporta.
 	if _trip_t >= 0.0:
 		return
+	flags["tripped"] = true
+	var d2: int = dest if dest >= 0 else _rng.randi_range(0, 8)
+	if game.world != null and d2 < game.world.assets.landmarks.size():
+		game._teleport_to_landmark(d2)
+	game.toast("Portal: viaje rapido")
+	return
 	_trip_t = 0.0
 	_trip_dest = dest
 	_trip_line_i = 0
