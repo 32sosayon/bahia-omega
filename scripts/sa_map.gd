@@ -11,6 +11,14 @@ var DATA_DIR: String = GameData.sa_dir()
 const RADIUS := 1
 const CELL_SIZE := 100.0
 
+## Geometria acumulada por material. Es un objeto (no un Dictionary) porque en Godot 4.7
+## los PackedArray guardados en un Dictionary se copian al leerlos y los append_array se pierden.
+class GeoBucket:
+	var mat: Material = null
+	var v := PackedVector3Array()
+	var n := PackedVector3Array()
+	var uv := PackedVector2Array()
+
 var is_sa: bool = true
 var fast_load: bool = true
 var assets: SAAssets
@@ -40,6 +48,9 @@ func _init() -> void:
 
 func _ready() -> void:
 	var meta = JSON.parse_string(FileAccess.get_file_as_string(DATA_DIR.path_join("world_meta.json")))
+	if not (meta is Dictionary):
+		push_warning("SAMap: world_meta.json ausente o corrupto, el mapa no se cargara")
+		meta = {}
 	chunk_size = float(meta.get("chunkSize", 200))
 	for k in meta.get("chunks", []):
 		available[str(k)] = true
@@ -140,13 +151,18 @@ func _build_cell(job: Dictionary) -> void:
 	holder.add_child(cell_node)
 
 	# Batch all static geometry by material into ONE ArrayMesh + ONE StaticBody3D per cell!
-	var mat_buckets: Dictionary = {}     # mat_id -> {mat, v: PackedVector3Array, n: PackedVector3Array, uv: PackedVector2Array}
+	var mat_buckets: Dictionary = {}     # mat_id -> GeoBucket
 	var static_col := PackedVector3Array()
+	var dbg_t0: int = Time.get_ticks_usec()
+	var dbg_empty: int = 0
+	var dbg_brk: int = 0
+	var dbg_static: int = 0
 
 	for e in rows:
 		var mname := str(e[0])
 		var raw := assets.get_raw_surfaces(mname)
 		if raw.is_empty():
+			dbg_empty += 1
 			continue
 		var aabb: AABB = raw["aabb"]
 		var diag: float = aabb.size.length()
@@ -157,6 +173,7 @@ func _build_cell(job: Dictionary) -> void:
 		total_objects += 1
 
 		if is_breakable:
+			dbg_brk += 1
 			var model := assets.get_model(mname)
 			if not model.is_empty():
 				var obj := SAObject.new()
@@ -164,54 +181,35 @@ func _build_cell(job: Dictionary) -> void:
 				cell_node.add_child(obj)
 				obj.transform = xf
 		else:
-			var b := xf.basis
+			dbg_static += 1
+			# Godot 4.7: (dict["v"] as PackedVector3Array).append_array(...) trabaja sobre una COPIA y se pierde.
+			# Por eso los buckets son objetos (GeoBucket) y los arrays se modifican como miembros.
+			var xf_rot := Transform3D(xf.basis, Vector3.ZERO)
 			for s in (raw["surfaces"] as Array):
 				var mat: Material = s["mat"]
 				var mid: int = mat.get_instance_id()
-				if not mat_buckets.has(mid):
-					mat_buckets[mid] = {
-						"mat": mat,
-						"v": PackedVector3Array(),
-						"n": PackedVector3Array(),
-						"uv": PackedVector2Array()
-					}
-				var bkt: Dictionary = mat_buckets[mid]
-				var sv: PackedVector3Array = s["v"]
-				var sn: PackedVector3Array = s["n"]
-				var suv: PackedVector2Array = s["uv"]
-				var tv := PackedVector3Array()
-				var tn := PackedVector3Array()
-				var cnt: int = sv.size()
-				tv.resize(cnt)
-				tn.resize(cnt)
-				for i in cnt:
-					tv[i] = xf * sv[i]
-					tn[i] = (b * sn[i]).normalized()
-				(bkt["v"] as PackedVector3Array).append_array(tv)
-				(bkt["n"] as PackedVector3Array).append_array(tn)
-				(bkt["uv"] as PackedVector2Array).append_array(suv)
-			var cf: PackedVector3Array = raw["col_faces"]
-			var ccnt: int = cf.size()
-			var tcf := PackedVector3Array()
-			tcf.resize(ccnt)
-			for i in ccnt:
-				tcf[i] = xf * cf[i]
-			static_col.append_array(tcf)
+				var bkt: GeoBucket = mat_buckets.get(mid)
+				if bkt == null:
+					bkt = GeoBucket.new()
+					bkt.mat = mat
+					mat_buckets[mid] = bkt
+				# Transform3D * PackedVector3Array se hace en nativo (mucho mas rapido que el bucle en GDScript)
+				bkt.v.append_array(xf * (s["v"] as PackedVector3Array))
+				bkt.n.append_array(xf_rot * (s["n"] as PackedVector3Array))
+				bkt.uv.append_array(s["uv"] as PackedVector2Array)
+			static_col.append_array(xf * (raw["col_faces"] as PackedVector3Array))
 
 	# Store geometry per cell for global batching (no per-cell MeshInstance3D)
 	var ckey_str: String = str(job["ckey"])
 	if not mat_buckets.is_empty():
-		_cell_geo[ckey_str] = {}
+		var geo: Dictionary = {}
 		for mid in mat_buckets.keys():
-			var bkt: Dictionary = mat_buckets[mid]
-			if (bkt["v"] as PackedVector3Array).is_empty():
+			var bkt: GeoBucket = mat_buckets[mid]
+			if bkt.v.is_empty():
 				continue
-			_mat_map[mid] = bkt["mat"]
-			_cell_geo[ckey_str][mid] = {
-				"v": bkt["v"].duplicate(),
-				"n": bkt["n"].duplicate(),
-				"uv": bkt["uv"].duplicate()
-			}
+			_mat_map[mid] = bkt.mat
+			geo[mid] = bkt
+		_cell_geo[ckey_str] = geo
 		_vis_set.clear()  # force rebuild on next cull
 
 	if not static_col.is_empty():
@@ -226,6 +224,12 @@ func _build_cell(job: Dictionary) -> void:
 		sb.add_child(cs)
 		cell_node.add_child(sb)
 
+	if OS.get_cmdline_user_args().has("--mapdbg"):
+		var gv: int = 0
+		var geo_dbg: Dictionary = _cell_geo.get(ckey_str, {})
+		for mid2 in geo_dbg.keys():
+			gv += (geo_dbg[mid2] as GeoBucket).v.size()
+		print("CELL ", ckey_str, " rows=", rows.size(), " rawempty=", dbg_empty, " breakable=", dbg_brk, " static=", dbg_static, " mats=", mat_buckets.size(), " verts=", gv, " col=", static_col.size(), " ms=", (Time.get_ticks_usec() - dbg_t0) / 1000)
 	var center := Vector3((float(gx) + 0.5) * CELL_SIZE, 0.0, (float(gz) + 0.5) * CELL_SIZE)
 	cells[str(job["ckey"])] = {"node": cell_node, "center": center, "chunk": str(job["chunk"])}
 	total_cells = cells.size()
@@ -263,32 +267,31 @@ func cull_for_camera(cam_pos: Vector3, cam_fwd: Vector3, max_dist: float) -> voi
 ## Rebuilds ONE global MeshInstance3D with surfaces per unique material from all visible cells.
 ## Replaces per-cell MeshInstances — DC drops from N_cells×M_mats to M_unique_global_mats.
 func _rebuild_render(vis_ckeys: Array) -> void:
-	var global_buckets: Dictionary = {}
+	var global_buckets: Dictionary = {}   # mat_id -> GeoBucket
 	for ckey in vis_ckeys:
-		if not _cell_geo.has(ckey):
-			continue
-		for mid in _cell_geo[ckey]:
-			if not global_buckets.has(mid):
-				global_buckets[mid] = {
-					"v": PackedVector3Array(),
-					"n": PackedVector3Array(),
-					"uv": PackedVector2Array()
-				}
-			(global_buckets[mid]["v"] as PackedVector3Array).append_array(_cell_geo[ckey][mid]["v"])
-			(global_buckets[mid]["n"] as PackedVector3Array).append_array(_cell_geo[ckey][mid]["n"])
-			(global_buckets[mid]["uv"] as PackedVector2Array).append_array(_cell_geo[ckey][mid]["uv"])
+		var geo: Dictionary = _cell_geo.get(ckey, {})
+		for mid in geo:
+			var src: GeoBucket = geo[mid]
+			var dst: GeoBucket = global_buckets.get(mid)
+			if dst == null:
+				dst = GeoBucket.new()
+				dst.mat = src.mat
+				global_buckets[mid] = dst
+			dst.v.append_array(src.v)
+			dst.n.append_array(src.n)
+			dst.uv.append_array(src.uv)
 	var merged := ArrayMesh.new()
 	for mid in global_buckets:
-		var bkt: Dictionary = global_buckets[mid]
-		if (bkt["v"] as PackedVector3Array).is_empty():
+		var bkt: GeoBucket = global_buckets[mid]
+		if bkt.v.is_empty():
 			continue
 		var arrays := []
 		arrays.resize(Mesh.ARRAY_MAX)
-		arrays[Mesh.ARRAY_VERTEX] = bkt["v"]
-		arrays[Mesh.ARRAY_NORMAL] = bkt["n"]
-		arrays[Mesh.ARRAY_TEX_UV] = bkt["uv"]
+		arrays[Mesh.ARRAY_VERTEX] = bkt.v
+		arrays[Mesh.ARRAY_NORMAL] = bkt.n
+		arrays[Mesh.ARRAY_TEX_UV] = bkt.uv
 		merged.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		merged.surface_set_material(merged.get_surface_count() - 1, _mat_map[mid])
+		merged.surface_set_material(merged.get_surface_count() - 1, bkt.mat)
 	if _render_mi == null:
 		_render_mi = MeshInstance3D.new()
 		_render_mi.name = "global_render_mesh"

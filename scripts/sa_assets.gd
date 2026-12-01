@@ -126,6 +126,7 @@ func get_texture(tex_name: String) -> Texture2D:
 			img.generate_mipmaps()
 			tex = ImageTexture.create_from_image(img)
 	_textures[key] = tex
+	_trim(_textures, 220)
 	return tex
 
 func get_material(tex_name: String, color: Color, metallic_val: float = 0.0, rough_val: float = 0.86, is_glass: bool = false, double_sided: bool = false, clearcoat: bool = false) -> StandardMaterial3D:
@@ -313,7 +314,17 @@ func get_model(model_name: String) -> Dictionary:
 		shape = cs
 	var res := {"mesh": mesh, "shape": shape, "aabb": aabb, "color": raw["color"]}
 	_models[key] = res
+	_trim(_models, 260)
 	return res
+
+## Limita las cachas para no quedarse sin RAM (movil y PC con poca memoria): suelta las entradas mas viejas.
+## Los recursos que siguen en escena no se liberan porque conservan su propia referencia.
+func _trim(d: Dictionary, max_n: int) -> void:
+	if d.size() <= max_n:
+		return
+	var ks := d.keys()
+	for i in range(ks.size() - max_n + max_n / 4):
+		d.erase(ks[i])
 
 func get_car(model_name: String, color_variant: int = -1) -> Dictionary:
 	var key := model_name.to_lower()
@@ -372,6 +383,7 @@ func get_car(model_name: String, color_variant: int = -1) -> Dictionary:
 	res["info"] = vinfo
 	res["mods"] = get_vehicle_mods(key)
 	_car_cache[ckey] = res
+	_trim(_car_cache, 36)
 	return res
 
 func get_weapon_mesh(wep_name: String) -> ArrayMesh:

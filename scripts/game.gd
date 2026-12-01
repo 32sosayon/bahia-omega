@@ -976,6 +976,22 @@ func _run_selftest() -> void:
 		"weather": SARemasterScript.WEATHER_NAMES[remaster.weather] if remaster != null else "CLEAR",
 		"zone": current_zone_name()
 	}
+	# Diagnostico del mapa: ¿hay malla fusionada, donde esta y que hay bajo el jugador?
+	var rmi: MeshInstance3D = world._render_mi
+	report["render_mi"] = rmi != null
+	if rmi != null and rmi.mesh != null:
+		report["render_surfaces"] = rmi.mesh.get_surface_count()
+		var ab: AABB = rmi.mesh.get_aabb()
+		report["render_aabb_pos"] = str(ab.position)
+		report["render_aabb_size"] = str(ab.size)
+		report["render_visible"] = rmi.is_visible_in_tree()
+	report["cell_geo"] = world._cell_geo.size()
+	report["vis_set"] = world._vis_set.size()
+	report["player_pos"] = str(player.global_position)
+	report["cam_pos"] = str(player.cam.global_position)
+	var rq := PhysicsRayQueryParameters3D.create(player.global_position + Vector3(0, 30, 0), player.global_position + Vector3(0, -200, 0), 1)
+	var rh: Dictionary = player.get_world_3d().direct_space_state.intersect_ray(rq)
+	report["ground_hit"] = str(rh.get("position", "none"))
 	var txt := JSON.stringify(report, "\t")
 	var f := FileAccess.open("res://selftest_report.json", FileAccess.WRITE)
 	if f != null:

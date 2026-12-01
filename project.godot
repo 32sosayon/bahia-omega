@@ -5,6 +5,7 @@ config_version=5
 
 config/name="GTA: San Andreas 2026 x Leonida IA (GTA 6 Edition)"
 run/main_scene="res://main.tscn"
+config/icon="res://icon.svg"
 config/features=PackedStringArray("4.4", "GL Compatibility")
 
 [input_devices]
