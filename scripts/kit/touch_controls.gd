@@ -33,7 +33,7 @@ const CAR_BTNS := [
 const MENU_ITEMS := [
 	{"t": "MOCHILA", "k": KEY_I}, {"t": "DIARIO", "k": KEY_J}, {"t": "MASCOTA", "k": KEY_P}, {"t": "MAPA", "k": KEY_M},
 	{"t": "CAMARA", "k": KEY_V}, {"t": "HORA", "k": KEY_T}, {"t": "CALIDAD", "k": KEY_F10}, {"t": "CINE 24", "k": KEY_F11},
-	{"t": "CAOS", "k": KEY_F3}, {"t": "CRASH", "k": KEY_F2}, {"t": "PORTAL", "k": KEY_F6}, {"t": "ZURDO", "k": -10},
+	{"t": "CAOS", "k": KEY_F3}, {"t": "CRASH", "k": KEY_F2}, {"t": "PORTAL", "k": KEY_F6}, {"t": "DRAGON", "k": KEY_F4}, {"t": "ZURDO", "k": -10},
 	{"t": "SENS -", "k": -11}, {"t": "SENS +", "k": -12}, {"t": "OPACIDAD", "k": -13}, {"t": "TAMANO", "k": -14},
 ]
 
@@ -144,7 +144,7 @@ func _layout() -> void:
 
 func _menu_cell(i: int) -> Rect2:
 	var cols := 4
-	var rows := 4
+	var rows := (MENU_ITEMS.size() + cols - 1) / cols
 	var cw: float = 158.0 * _ps
 	var ch: float = 66.0 * _ps
 	var gap: float = 10.0 * _ps

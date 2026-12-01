@@ -943,6 +943,10 @@ func _debug_hooks() -> void:
 	if _started:
 		_post_frames += 1
 	var is_test: bool = _args.has("--selftest")
+	if _args.has("--dragon") and _post_frames == 40 and life != null:
+		life.summon_dragon()
+	if _args.has("--dragon") and _post_frames == 240 and life != null and life._dragon != null:
+		print("[dragon] disparos=", life._dragon.shots, " t=", snappedf(life._dragon.t, 0.1))
 	if is_test and not _selftest_done:
 		var vrid: RID = get_viewport().get_viewport_rid()
 		if _post_frames == 5:
@@ -1155,6 +1159,23 @@ func _run_selftest() -> void:
 		"weather": SARemasterScript.WEATHER_NAMES[remaster.weather] if remaster != null else "CLEAR",
 		"zone": current_zone_name()
 	}
+	var cash0: int = cash
+	var hp_cars0: float = 0.0
+	life.summon_dragon()
+	var dr: Node = life._dragon
+	var mobs_hp0: float = 0.0
+	for mm in mobs:
+		mobs_hp0 += float((mm as Mob).health)
+	for _i in 140:
+		dr._process(0.1)
+	var mobs_hp1: float = 0.0
+	for mm2 in mobs:
+		if is_instance_valid(mm2):
+			mobs_hp1 += float((mm2 as Mob).health)
+	report["dragon_shots"] = dr.shots
+	report["dragon_ok"] = dr.shots >= 5 and dr.balls.size() == 0
+	report["dragon_mob_hp_lost"] = snappedf(mobs_hp0 - mobs_hp1, 0.1)
+	report["dragon_cash_after"] = cash - cash0
 	var shared := MapaCompartidoLib.selftest("res://mapa_compartido/mapa_compartido.json", "bahia-omega")
 	report["mapa_compartido_huella"] = shared
 	# Diagnostico del mapa: ¿hay malla fusionada, donde esta y que hay bajo el jugador?

@@ -607,6 +607,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 			_spawn_crash_arena()
 		KEY_F3:
 			_start_chaos(-1)
+		KEY_F4:
+			summon_dragon()
 
 func _nearest_marker(r: float) -> Dictionary:
 	var pp: Vector3 = game.player.global_position
@@ -1333,6 +1335,19 @@ func _update_death(delta: float) -> void:
 				pl.body_root.rotation.y = 0.0
 
 # ------------------------------------------------------------------ eventos de caos
+const BossDragonScript := preload("res://scripts/boss_dragon.gd")
+var _dragon: Node = null
+
+## Invoca el dragon (F4 o menu DRAGON). Una sola instancia a la vez.
+func summon_dragon() -> void:
+	if _dragon != null and is_instance_valid(_dragon):
+		game.toast("El dragon ya esta aqui")
+		return
+	_dragon = BossDragonScript.new()
+	game.add_child(_dragon)
+	_dragon.setup(game)
+	game.add_heat(30.0)
+
 func _start_chaos(kind: int) -> void:
 	if _chaos_t > 0.0:
 		_chaos_t = 0.0
