@@ -130,6 +130,13 @@ var _shot_path: String = ""
 var _frames: int = 0
 var _post_frames: int = 0
 var _selftest_done: bool = false
+var _perf_n: int = 0
+var _steady_from: int = -1
+var _perf_proc: float = 0.0
+var _perf_phys: float = 0.0
+var _perf_cpu: float = 0.0
+var _perf_gpu: float = 0.0
+var _perf_prim: float = 0.0
 
 func _ready() -> void:
 	add_to_group("game")
@@ -200,8 +207,8 @@ func _ready() -> void:
 	layer.add_child(hud)
 
 	_apply_visual_preset(visual_preset_idx)
-	if OS.has_feature("android") or DisplayServer.is_touchscreen_available():
-		add_child(preload("res://scripts/touch_controls.gd").new())
+	if OS.has_feature("android") or DisplayServer.is_touchscreen_available() or _args.has("--touch"):
+		add_child(preload("res://scripts/kit/touch_controls.gd").new())
 	life = LifeScript.new()
 	life.game = self
 	add_child(life)
@@ -924,7 +931,31 @@ func _debug_hooks() -> void:
 	_frames += 1
 	if _started:
 		_post_frames += 1
-	if not _selftest_done and ((_started and _post_frames >= 75) or _frames >= 420):
+	var is_test: bool = _args.has("--selftest")
+	if is_test and not _selftest_done:
+		var vrid: RID = get_viewport().get_viewport_rid()
+		if _post_frames == 5:
+			RenderingServer.viewport_set_measure_render_time(vrid, true)
+		# medir en regimen estable: cuando el mapa termino de cargar (cola vacia) + 12 frames
+		if _steady_from < 0 and _started and world._chunk_queue.is_empty():
+			_steady_from = _post_frames
+		if _steady_from >= 0 and _post_frames > _steady_from + 12:
+			_perf_n += 1
+			_perf_proc += Performance.get_monitor(Performance.TIME_PROCESS)
+			_perf_phys += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+			_perf_cpu += RenderingServer.viewport_get_measured_render_time_cpu(vrid)
+			_perf_gpu += RenderingServer.viewport_get_measured_render_time_gpu(vrid)
+			_perf_prim += Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)
+	if is_test and _args.has("--touchtest") and _started and not _touch_started:
+		_touch_started = true
+		_touch_done = false
+		_touch_selftest()
+	var trigger: bool = false
+	if is_test:
+		trigger = (_perf_n >= 40 and _touch_done) or _frames >= 1500
+	else:
+		trigger = (_started and _post_frames >= 75) or _frames >= 420
+	if not _selftest_done and trigger:
 		_selftest_done = true
 		if _shot_path != "":
 			get_viewport().get_texture().get_image().save_png(_shot_path)
@@ -933,6 +964,141 @@ func _debug_hooks() -> void:
 			return
 		if _shot_path != "":
 			get_tree().quit()
+
+var _touch_started: bool = false
+var _touch_done: bool = true
+var touch_report: Dictionary = {}
+
+func _fake_touch(idx: int, pos: Vector2, pressed: bool) -> void:
+	var ev := InputEventScreenTouch.new()
+	ev.index = idx
+	ev.position = pos
+	ev.pressed = pressed
+	Input.parse_input_event(ev)
+
+func _fake_drag(idx: int, pos: Vector2, rel: Vector2) -> void:
+	var ev := InputEventScreenDrag.new()
+	ev.index = idx
+	ev.position = pos
+	ev.relative = rel
+	Input.parse_input_event(ev)
+
+func _real_wait(sec: float) -> void:
+	await get_tree().create_timer(sec, true, false, true).timeout
+
+func _shot_to(name: String) -> void:
+	if _shot_path == "":
+		return
+	await get_tree().process_frame
+	get_viewport().get_texture().get_image().save_png(_shot_path.get_base_dir().path_join(name))
+
+## Prueba automatica de controles tactiles: inyecta toques reales y comprueba el resultado.
+func _touch_selftest() -> void:
+	var tc: Node = null
+	for c in get_children():
+		if c is TouchControls:
+			tc = c
+	if tc == null:
+		touch_report["error"] = "no hay TouchControls (usa --touch)"
+		_touch_done = true
+		return
+	while not world._chunk_queue.is_empty():
+		await get_tree().process_frame
+	await _real_wait(0.6)
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	var ps: float = vp.y / 720.0
+	# 1) joystick flotante: arrastrar arriba-derecha
+	var p0: Vector3 = player.global_position
+	var sc := Vector2(vp.x * 0.15, vp.y * 0.7)
+	_fake_touch(0, sc, true)
+	await get_tree().process_frame
+	_fake_drag(0, sc + Vector2(45, -45), Vector2(45, -45))
+	await get_tree().process_frame
+	touch_report["stick_move_med"] = str(TouchState.move)
+	_fake_drag(0, sc + Vector2(120, -120), Vector2(75, -75))
+	await get_tree().process_frame
+	touch_report["stick_move_full"] = str(TouchState.move)
+	touch_report["sprint_en_borde"] = TouchState.sprint
+	await _shot_to("touch_a_pie.png")
+	await _real_wait(1.2)
+	touch_report["camino_m"] = snappedf(player.global_position.distance_to(p0), 0.1)
+	_fake_touch(0, sc, false)
+	await get_tree().process_frame
+	touch_report["stick_suelto"] = str(TouchState.move)
+	touch_report["shift_atascado"] = Input.is_physical_key_pressed(KEY_SHIFT)
+	# 2) disparo + mirar con el mismo pulgar
+	var fire_pos := Vector2(vp.x - 150.0 * ps, vp.y - 165.0 * ps)
+	_fake_touch(1, fire_pos, true)
+	await get_tree().process_frame
+	touch_report["fuego_pulsado"] = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and TouchState.fire
+	var yaw0: float = player.yaw
+	_fake_drag(1, fire_pos + Vector2(80, 0), Vector2(80, 0))
+	await get_tree().process_frame
+	await get_tree().process_frame
+	touch_report["giro_yaw_rad"] = snappedf(player.yaw - yaw0, 0.001)
+	_fake_touch(1, fire_pos, false)
+	await get_tree().process_frame
+	touch_report["fuego_suelto"] = (not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)) and (not TouchState.fire)
+	# 3) menu: abrir, pulsar CALIDAD (F10) y cerrar
+	_fake_touch(2, Vector2(vp.x - 48.0 * ps, vp.y - 548.0 * ps), true)
+	await get_tree().process_frame
+	_fake_touch(2, Vector2.ZERO, false)
+	await get_tree().process_frame
+	touch_report["menu_abierto"] = tc._menu_open
+	await _shot_to("touch_menu.png")
+	_fake_touch(3, vp * 0.5, true)   # toque fuera de las celdas no; centro cae en una celda
+	await get_tree().process_frame
+	_fake_touch(3, Vector2.ZERO, false)
+	await get_tree().process_frame
+	touch_report["menu_tras_elegir"] = tc._menu_open
+	# 4) coche: subir al mas cercano, acelerar y girar
+	var cars := get_tree().get_nodes_in_group("car")
+	if cars.size() > 0:
+		var car0 := cars[0] as Car
+		player.global_position = car0.global_position + Vector3(1.8, 1.0, 0.0)
+		await _real_wait(0.3)
+		player.toggle_car()
+		await _real_wait(0.5)
+		touch_report["en_coche"] = player.car != null and TouchState.in_vehicle
+		var gas := Vector2(vp.x - 150.0 * ps, vp.y - 170.0 * ps)
+		var wheel := Vector2(vp.x * 0.15, vp.y * 0.7)
+		_fake_touch(4, gas, true)
+		_fake_touch(5, wheel, true)
+		await get_tree().process_frame
+		_fake_drag(5, wheel + Vector2(80, 0), Vector2(80, 0))
+		await get_tree().process_frame
+		touch_report["acelerador"] = TouchState.throttle
+		touch_report["volante"] = snappedf(TouchState.steer, 0.01)
+		await _real_wait(2.0)
+		touch_report["velocidad_kmh"] = snappedf(car0.speed_kmh(), 0.1)
+		await _shot_to("touch_coche.png")
+		_fake_touch(4, gas, false)
+		_fake_touch(5, wheel, false)
+		await get_tree().process_frame
+		touch_report["pedal_suelto"] = TouchState.throttle
+		touch_report["volante_suelto"] = TouchState.steer
+		player.force_exit_car(false)
+	_touch_done = true
+
+## Cuenta superficies (≈ draw calls) de las mallas visibles, agrupadas por tipo de objeto.
+func _count_surfaces(root: Node, acc: Dictionary, cat: String) -> void:
+	for c in root.get_children():
+		var k: String = cat
+		if c is Car:
+			k = "coches"
+		elif c is Mob:
+			k = "npcs"
+		elif c is SAObject:
+			k = "props"
+		elif c == world._render_mi:
+			k = "mapa"
+		elif c is Player:
+			k = "jugador"
+		if c is MeshInstance3D:
+			var mi := c as MeshInstance3D
+			if mi.mesh != null and mi.is_visible_in_tree():
+				acc[k] = int(acc.get(k, 0)) + mi.mesh.get_surface_count()
+		_count_surfaces(c, acc, k)
 
 func _run_selftest() -> void:
 	var cars := get_tree().get_nodes_in_group("car")
@@ -992,6 +1158,21 @@ func _run_selftest() -> void:
 	var rq := PhysicsRayQueryParameters3D.create(player.global_position + Vector3(0, 30, 0), player.global_position + Vector3(0, -200, 0), 1)
 	var rh: Dictionary = player.get_world_3d().direct_space_state.intersect_ray(rq)
 	report["ground_hit"] = str(rh.get("position", "none"))
+	if _perf_n > 0:
+		var nn: float = float(_perf_n)
+		report["perf_process_ms"] = snappedf(_perf_proc / nn * 1000.0, 0.1)
+		report["perf_physics_ms"] = snappedf(_perf_phys / nn * 1000.0, 0.1)
+		report["perf_render_cpu_ms"] = snappedf(_perf_cpu / nn, 0.1)
+		report["perf_render_gpu_ms"] = snappedf(_perf_gpu / nn, 0.1)
+		report["perf_primitives"] = int(_perf_prim / nn)
+		report["perf_samples"] = _perf_n
+	if not touch_report.is_empty():
+		report["touch"] = touch_report
+	var by_cat: Dictionary = {}
+	_count_surfaces(self, by_cat, "otros")
+	report["surfaces_visibles_por_tipo"] = by_cat
+	report["nodes"] = int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
+	report["phys_ticks"] = Engine.physics_ticks_per_second
 	var txt := JSON.stringify(report, "\t")
 	var f := FileAccess.open("res://selftest_report.json", FileAccess.WRITE)
 	if f != null:

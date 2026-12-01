@@ -338,6 +338,18 @@ func force_exit_car(_wreck: bool = false) -> void:
 	body_root.visible = true
 	(get_child(0) as CollisionShape3D).disabled = false
 
+## Camara por arrastre tactil: se aplica a frecuencia de render (no de fisica) para que responda al instante.
+const TOUCH_RAD_PER_PX := 0.0046
+
+func _process(_delta: float) -> void:
+	if TouchState.active:
+		var tl: Vector2 = TouchState.take_look()
+		if tl != Vector2.ZERO and not dead:
+			var k: float = TOUCH_RAD_PER_PX * (0.62 if aiming else 1.0)
+			yaw -= tl.x * k
+			pitch = clampf(pitch - tl.y * k, -1.35, 1.15)
+			look_idle = 0.0
+
 func _physics_process(delta: float) -> void:
 	if _muzzle_t > 0.0:
 		_muzzle_t -= delta
@@ -372,10 +384,14 @@ func _physics_process(delta: float) -> void:
 func _walk(delta: float) -> void:
 	var bas := Basis(Vector3.UP, yaw)
 	var dir := Vector3.ZERO
+	var analog: float = 1.0   # intensidad del joystick (0..1): empujar poco = caminar despacio
 	if Input.is_physical_key_pressed(KEY_W): dir -= bas.z
 	if Input.is_physical_key_pressed(KEY_S): dir += bas.z
 	if Input.is_physical_key_pressed(KEY_A): dir -= bas.x
 	if Input.is_physical_key_pressed(KEY_D): dir += bas.x
+	if TouchState.active and TouchState.move.length_squared() > 0.0004:
+		dir = (-bas.z) * TouchState.move.y + bas.x * TouchState.move.x
+		analog = clampf(TouchState.move.length(), 0.0, 1.0)
 	dir = dir.normalized()
 
 	var want_sprint: bool = Input.is_physical_key_pressed(KEY_SHIFT) and dir.length() > 0.1 and not aiming and not crouching and stamina > 4.0
@@ -385,6 +401,8 @@ func _walk(delta: float) -> void:
 		stamina = minf(100.0, stamina + 24.0 * delta)
 
 	var spd: float = 9.8 if want_sprint else (3.0 if (crouching or aiming) else 5.2)
+	if analog < 0.999 and not want_sprint:
+		spd *= lerpf(0.3, 1.0, analog)
 	var prev_yaw: float = body_root.rotation.y
 	if aiming:
 		var cam_fwd := -bas.z

@@ -358,7 +358,12 @@ func _physics_process(delta: float) -> void:
 				if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT): steer += 1.0
 				if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT): steer -= 1.0
 				handbrake = Input.is_physical_key_pressed(KEY_SPACE)
-				if throttle > 0.1 and Input.is_physical_key_pressed(KEY_SHIFT) and nitro_charge > 4.0:
+				if TouchState.active and TouchState.in_vehicle:
+					# volante analogico + pedales tactiles (se suman al teclado)
+					throttle = clampf(throttle + TouchState.throttle, -1.0, 1.0)
+					steer = clampf(steer - TouchState.steer, -1.0, 1.0)   # en el coche, izquierda = +
+					handbrake = handbrake or TouchState.handbrake
+				if throttle > 0.1 and (Input.is_physical_key_pressed(KEY_SHIFT) or TouchState.nitro) and nitro_charge > 4.0:
 					nitro_active = true
 					nitro_charge = maxf(0.0, nitro_charge - 28.0 * delta)
 				else:
