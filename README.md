@@ -7,3 +7,13 @@ Teclas: WASD mover | E coche | B tienda | R atracar (mantener) | Q minar (manten
 I inventario/crafteo | J diario | P mascota | F6 viaje DMT | F2 arena de choques | M mapa | F1 ayuda.
 
 Los datos del mapa (`gamedata/`, ~450 MB) no estan en el repo. Ver Releases para el APK con datos.
+
+## v1.5 (arreglos y vida)
+- Coches: frenada real (25 m/s a 0 en ~2,7 s / 33 m; antes 8,5 s / 109 m), aceleracion repartida entre las ruedas motrices
+  (antes se multiplicaba x4), volante suavizado, choques menos letales y el coche arde ~4,5 s antes de explotar (da tiempo a salir con E).
+- Combate: retroceso de camara que se recupera solo, dispersion que crece en rafaga, ayuda de punteria suave hacia enemigos en la mira.
+- Personaje: cara con ojos que parpadean, camisa hawaiana procedural, cinturon, suelas, pelo con volumen; saltos, aterrizaje y respiracion.
+- Vida: eventos callejeros cada ~25 s (musico con publico, paseo de perro, coche averiado, fuegos artificiales, control policial, ademas de atracos, peleas, persecuciones, fiestas y accidentes).
+- Nubes de cubos al estilo Craft (https://github.com/fogleman/craft, MIT, (c) Michael Fogleman); implementacion propia en `scripts/craft_clouds.gd`.
+- Bug: `SAMap._process` fallaba al leer un trozo ya descargado ("previously freed instance").
+- Herramientas de prueba en `tools/`: `car_test.gd` (mide aceleracion/frenada/giro/choque), `char_shot.gd` (captura del personaje), `clouds_test.gd`.

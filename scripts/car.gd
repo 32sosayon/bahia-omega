@@ -20,6 +20,12 @@ var wheels: Array[VehicleWheel3D] = []
 var rear: Array[VehicleWheel3D] = []
 var _prev_vel := Vector3.ZERO
 var _engine_n: float = 8500.0
+var _ntrac: int = 2
+var _steer_in: float = 0.0
+var force_siren: bool = false   # patrulla aparcada con las luces encendidas (eventos)
+var burning: bool = false
+var burn_t: float = 0.0
+var _fire: CPUParticles3D = null
 var _vmax: float = 48.0
 var _lock: float = 0.52
 var _brake_n: float = 34.0
@@ -60,9 +66,9 @@ func setup(p_spec: Dictionary, p_world, color_variant: int = -1) -> void:
 	var style: String = str(spec.get("style", "sedan"))
 	mass = clampf(float(spec.get("mass", 1450.0)), 850.0, 3200.0)
 	_vmax = clampf(float(spec.get("max_kmh", 180.0)) / 3.6, 26.0, 68.0)
-	_engine_n = mass * clampf(float(spec.get("accel", 24.0)) * 0.36, 7.0, 14.5)
+	_engine_n = mass * clampf(float(spec.get("accel", 24.0)) * 0.30, 6.0, 11.5)   # fuerza TOTAL (N); se reparte entre las ruedas motrices
 	_lock = deg_to_rad(clampf(float(spec.get("steer_deg", 32.0)), 24.0, 48.0)) * 0.92  # VC: wider lock
-	_brake_n = clampf(float(spec.get("brake", 9.0)) * mass / 240.0, 42.0, 120.0)        # VC: harder brakes
+	_brake_n = clampf(mass * 0.19 * clampf(float(spec.get("brake", 9.0)) / 9.0, 0.85, 1.25), 150.0, 620.0)   # frenada fuerte, proporcional a la masa (medido ~9 m/s2)
 	_slip = clampf(1.2 + float(spec.get("traction", 0.78)) * 2.2, 2.0, 4.0)             # VC: slightly looser traction
 
 	collision_layer = 8
@@ -86,6 +92,11 @@ func setup(p_spec: Dictionary, p_world, color_variant: int = -1) -> void:
 		_build_real_car(car_data, style, assets)
 	else:
 		_build_fallback_car(style)
+	_ntrac = 0
+	for wh in wheels:
+		if wh.use_as_traction:
+			_ntrac += 1
+	_ntrac = maxi(1, _ntrac)
 	_build_smoke()
 
 func _build_real_car(car_data: Dictionary, style: String, assets: SAAssets) -> void:
@@ -146,7 +157,7 @@ func _build_real_car(car_data: Dictionary, style: String, assets: SAAssets) -> v
 		w.wheel_friction_slip = _slip
 		w.wheel_roll_influence = 0.08  # VC: low roll = more sideways drift feel
 		w.use_as_steering = is_front
-		w.use_as_traction = (drive == "4") or (drive == "R" and not is_front) or (drive == "F" and is_front) or true
+		w.use_as_traction = (drive == "4") or (drive == "R" and not is_front) or (drive == "F" and is_front)
 		add_child(w)
 		wheels.append(w)
 		if not is_front:
@@ -343,6 +354,10 @@ func _physics_process(delta: float) -> void:
 		_siren_cd = maxf(0.0, _siren_cd - delta)
 	if panic_t > 0.0:
 		panic_t = maxf(0.0, panic_t - delta)
+	if burning and not wrecked:
+		burn_t -= delta
+		if burn_t <= 0.0:
+			_explode()
 
 	var throttle: float = 0.0
 	var steer: float = 0.0
@@ -391,10 +406,14 @@ func _physics_process(delta: float) -> void:
 	var eff_vmax: float = _vmax * (1.35 if nitro_active else 1.0)
 	var limiter: float = clampf(1.0 - pow(spd / eff_vmax, 3.0), 0.0, 1.0)
 	var eng_mult: float = 1.85 if nitro_active else 1.0
-	engine_force = throttle * _engine_n * eng_mult * (limiter if throttle > 0.0 else 0.50)
+	engine_force = throttle * (_engine_n / float(_ntrac)) * eng_mult * (limiter if throttle > 0.0 else 0.45)
 
 	var lock_now: float = _lock / (1.0 + spd * 0.038)  # VC: steering stays wider at speed
-	steering = move_toward(steering, steer * lock_now, delta * 4.2)  # VC: snappier steering response
+	if driver == Driver.PLAYER:
+		# entrada suavizada: el teclado no es todo-o-nada, y al soltar el volante vuelve rapido al centro
+		_steer_in = move_toward(_steer_in, steer, delta * (4.5 if absf(steer) > 0.01 else 9.0))
+		steer = _steer_in
+	steering = move_toward(steering, steer * lock_now, delta * 5.0)
 
 	var parked: bool = driver == Driver.NONE or wrecked
 	brake = brake_in * _brake_n + (_brake_n * 0.45 if parked else 0.0) + (0.8 if absf(throttle) < 0.05 else 0.0)
@@ -427,8 +446,8 @@ func _physics_process(delta: float) -> void:
 		bl.visible = braking_vis
 
 	var dv: float = (linear_velocity - _prev_vel).length()
-	if dv > 7.5 and not wrecked:
-		damage(dv * float(spec.get("dmg_mult", 0.5)) * 2.8)
+	if dv > 9.5 and not wrecked:
+		damage(dv * float(spec.get("dmg_mult", 0.5)) * 1.5)
 		var sc := get_tree().current_scene
 		if sc != null and sc.get("physics_mod") != null:
 			sc.physics_mod.spawn_impact_sparks(global_position + Vector3(0, 0.5, 0) + global_transform.basis.z * 1.6, Color(1.0, 0.78, 0.25))
@@ -452,7 +471,7 @@ func _process(delta: float) -> void:
 		_headlight_spot.visible = (driver == Driver.PLAYER and is_dark and not wrecked)
 
 	if not _lightbar.is_empty():
-		var active_siren: bool = (driver == Driver.COP) or (sc != null and sc.has_method("wanted") and int(sc.wanted()) > 0 and driver != Driver.NONE)
+		var active_siren: bool = (driver == Driver.COP) or force_siren or (sc != null and sc.has_method("wanted") and int(sc.wanted()) > 0 and driver != Driver.NONE)
 		if active_siren and not wrecked:
 			_flash += delta
 			var on: bool = int(_flash * 7.5) % 2 == 0
@@ -478,8 +497,41 @@ func damage(amount: float) -> void:
 	health -= amount
 	if health < 40.0:
 		_smoke.emitting = true
-	if health <= 0.0:
-		_explode()
+	if health <= 0.0 and not burning:
+		# primero se incendia: hay unos segundos para salir antes de que explote
+		burning = true
+		burn_t = 4.5 if driver != Driver.NONE else 2.5
+		var sc := get_tree().current_scene
+		if driver == Driver.PLAYER and sc != null and sc.has_method("toast"):
+			sc.toast("¡EL COCHE ARDE! SAL (E) ANTES DE QUE EXPLOTE")
+		_attach_fire()
+
+func _attach_fire() -> void:
+	if _fire != null:
+		return
+	_fire = CPUParticles3D.new()
+	_fire.amount = 24
+	_fire.lifetime = 0.7
+	_fire.direction = Vector3.UP
+	_fire.spread = 18.0
+	_fire.initial_velocity_min = 1.5
+	_fire.initial_velocity_max = 3.2
+	_fire.gravity = Vector3(0, 1.5, 0)
+	var sm := SphereMesh.new()
+	sm.radius = 0.2
+	sm.height = 0.4
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.45, 0.08, 0.85)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.4, 0.05)
+	mat.emission_energy_multiplier = 3.0
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	sm.material = mat
+	_fire.mesh = sm
+	_fire.position = Vector3(0, 0.9, 1.4)
+	add_child(_fire)
+	_fire.emitting = true
 
 func _explode() -> void:
 	wrecked = true

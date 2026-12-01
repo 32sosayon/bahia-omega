@@ -58,6 +58,30 @@ var car: Car = null
 var enabled: bool = false
 var _fall_v: float = 0.0
 var _muzzle_t: float = 0.0
+var _bloom: float = 0.0        # dispersion extra por disparar seguido
+var _recoil_acc: float = 0.0   # retroceso de camara pendiente de recuperar
+
+## Ayuda de punteria: si hay un enemigo cerca de la mira, el disparo se curva suavemente hacia su pecho.
+func _assist_dir(fwd: Vector3, dist: float) -> Vector3:
+	var cone: float = deg_to_rad(7.0 if aiming else 4.0) * (1.7 if TouchState.active else 1.0)
+	var best: Mob = null
+	var best_a: float = cone
+	for n in get_tree().get_nodes_in_group("mob"):
+		var m := n as Mob
+		if m == null or not is_instance_valid(m) or m._dead:
+			continue
+		var to: Vector3 = (m.global_position + Vector3(0, 1.2, 0)) - cam.global_position
+		var d: float = to.length()
+		if d < 2.0 or d > minf(dist, 60.0):
+			continue
+		var a: float = fwd.angle_to(to)
+		if a < best_a:
+			best_a = a
+			best = m
+	if best == null:
+		return fwd
+	var tgt: Vector3 = ((best.global_position + Vector3(0, 1.2, 0)) - cam.global_position).normalized()
+	return fwd.slerp(tgt, 0.75 if aiming else 0.45).normalized()
 var _turn_rate: float = 0.0
 var human: Humanoid = null
 
@@ -351,6 +375,11 @@ func _process(_delta: float) -> void:
 			look_idle = 0.0
 
 func _physics_process(delta: float) -> void:
+	_bloom = maxf(0.0, _bloom - delta * 0.05)
+	if _recoil_acc > 0.0:
+		var rec: float = minf(_recoil_acc, delta * 0.22)
+		pitch -= rec
+		_recoil_acc -= rec
 	if _muzzle_t > 0.0:
 		_muzzle_t -= delta
 		if _muzzle_t <= 0.0:
@@ -449,7 +478,7 @@ func _walk(delta: float) -> void:
 		var hspd: float = Vector2(velocity.x, velocity.z).length()
 		var amode: String = "aim" if aiming else ("run" if want_sprint else ("walk" if hspd > 0.35 else "idle"))
 		if crouching: amode = "hands_up"
-		human.animate(delta, hspd, amode)
+		human.animate(delta, hspd, amode, {"air": not is_on_floor() and not fly, "pitch": pitch, "turn": _turn_rate})
 
 func _update_camera(delta: float) -> void:
 	var target_fov: float = 52.0 if aiming else (76.0 if (car != null and car.speed_kmh() > 60.0) else 70.0)
@@ -543,13 +572,24 @@ func _use() -> void:
 	muzzle_light.visible = true
 	_muzzle_t = 0.05
 	var pellets: int = int(w.get("pellets", 1))
+	fwd = _assist_dir(fwd, float(w.get("range", 120.0)))
 	var dmg: float = float(w.get("dmg", 30.0))
 	var rng_dist: float = float(w.get("range", 120.0))
 	for i in pellets:
-		var spread: float = (0.055 if pellets > 1 else (0.006 if aiming else 0.018))
+		var spread: float = (0.055 if pellets > 1 else (0.006 if aiming else 0.018)) + _bloom
 		var dir := (fwd + Vector3(randf_range(-spread, spread), randf_range(-spread, spread), randf_range(-spread, spread))).normalized()
 		_shoot_ray(dir, rng_dist, dmg)
 	game.on_gunshot(global_position)
+	if human != null:
+		human.recoil()
+	# retroceso: la camara sube un poco y se recupera sola; la dispersion crece si disparas en rafaga
+	var kick: float = 0.030 if pellets > 1 else (0.007 if float(w.get("rate", 0.22)) < 0.15 else 0.014)
+	if aiming:
+		kick *= 0.6
+	pitch = clampf(pitch + kick, -1.35, 1.15)
+	yaw += randf_range(-kick, kick) * 0.35
+	_recoil_acc += kick
+	_bloom = minf(0.045, _bloom + (0.004 if aiming else 0.008))
 
 func _place() -> void:
 	if slot != 8:

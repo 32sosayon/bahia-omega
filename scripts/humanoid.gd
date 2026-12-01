@@ -25,8 +25,41 @@ var kn_l: Node3D
 var kn_r: Node3D
 var gun: MeshInstance3D
 var _pelvis_y := 0.94
+var _eyes: Array[MeshInstance3D] = []
+var _blink_t := 2.5
+var recoil_t := 0.0
+var _land_t := 0.0
+var _was_air := false
 
 static var _mats: Dictionary = {}
+static var _pat_cache: Dictionary = {}
+
+## Camisa con estampado (hawaiana: flores claras sobre el color base). Procedural, sin archivos.
+static func _pattern_mat(col: Color, kind: String) -> StandardMaterial3D:
+	var key := "%s|%s" % [col.to_html(), kind]
+	if _pat_cache.has(key):
+		return _pat_cache[key]
+	var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+	img.fill(col)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var pal := [Color(1.0, 0.95, 0.85), Color(0.2, 0.9, 0.85), Color(1.0, 0.85, 0.25), col.darkened(0.35)]
+	var n: int = 14 if kind == "hawaiian" else 0
+	for i in n:
+		var cx: int = rng.randi_range(0, 63)
+		var cy: int = rng.randi_range(0, 63)
+		var pc: Color = pal[rng.randi_range(0, pal.size() - 1)]
+		for dy in range(-3, 4):
+			for dx in range(-3, 4):
+				if dx * dx + dy * dy <= 7:
+					img.set_pixel((cx + dx + 64) % 64, (cy + dy + 64) % 64, pc)
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = ImageTexture.create_from_image(img)
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	m.uv1_scale = Vector3(2.0, 2.0, 1.0)
+	m.roughness = 0.85
+	_pat_cache[key] = m
+	return m
 
 # ---------------------------------------------------------------- appearance
 ## kind: 0 civil, 1 cop, 3 thief, 4 gang A, 5 gang B, 6 dancer (matches Mob.Kind)
@@ -100,7 +133,7 @@ static func player_look() -> Dictionary:
 		"top": Color(0.98, 0.18, 0.56),    # camisa hawaiana magenta
 		"bottom": Color(0.82, 0.70, 0.46), # pantalon kaki
 		"shoes": Color(0.18, 0.12, 0.08),  # zapatos marron oscuro
-		"short_sleeves": true, "shorts": false,
+		"short_sleeves": true, "shorts": false, "pattern": "hawaiian",
 		"hat": false, "hat_color": Color(0.1, 0.1, 0.1),
 		"glasses": false, "mask": false,
 	}
@@ -184,14 +217,35 @@ func build_from(p_look: Dictionary) -> void:
 	_sph(pelvis, 0.15 * b * s, bottom, Vector3(0, 0.0, 0), Vector3(1.15, 0.8, 0.85))
 	spine = _joint(pelvis, Vector3(0, 0.04 * s, 0))
 	var torso_scale := Vector3(1.12 if not female else 1.0, 1.0, 0.72)
-	_cap(spine, 0.165 * b * s, d["torso"] + 0.1 * s, top, Vector3(0, d["torso"] * 0.5, 0), torso_scale)
+	var torso_mi := _cap(spine, 0.165 * b * s, d["torso"] + 0.1 * s, top, Vector3(0, d["torso"] * 0.5, 0), torso_scale)
+	var pat: String = str(look.get("pattern", ""))
+	var top_mat: StandardMaterial3D = _pattern_mat(top, pat) if pat != "" else null
+	if top_mat != null:
+		torso_mi.material_override = top_mat
+	# cinturon y hebilla, y cuello de la camisa
+	_box(spine, Vector3(0.33 * b * s, 0.04 * s, 0.2 * s), Color(0.12, 0.08, 0.05), Vector3(0, 0.0, 0))
+	_box(spine, Vector3(0.05 * s, 0.035 * s, 0.01 * s), Color(0.85, 0.75, 0.3), Vector3(0, 0.0, 0.103 * s))
 	neck = _joint(spine, Vector3(0, d["torso"] + 0.02 * s, 0))
 	_cap(neck, 0.045 * s, 0.11 * s, skin, Vector3(0, 0.03 * s, 0))
 	head = _joint(neck, Vector3(0, 0.1 * s, 0))
 	_sph(head, 0.112 * s, skin, Vector3(0, 0.1 * s, 0), Vector3(0.9, 1.1, 1.0))
 	_sph(head, 0.02 * s, skin.darkened(0.12), Vector3(0, 0.09 * s, 0.108 * s))     # nose
+	# cara: ojos con iris, cejas, boca y orejas
+	_eyes.clear()
+	var hcol: Color = look["hair"]
+	for sx in [-1, 1]:
+		var eye := _sph(head, 0.017 * s, Color(0.96, 0.96, 0.94), Vector3(sx * 0.037 * s, 0.116 * s, 0.097 * s), Vector3(1.25, 0.95, 0.5))
+		_eyes.append(eye)
+		_sph(head, 0.0095 * s, Color(0.12, 0.08, 0.05), Vector3(sx * 0.037 * s, 0.116 * s, 0.106 * s), Vector3(1.0, 1.0, 0.45))
+		var brow := _box(head, Vector3(0.045 * s, 0.009 * s, 0.012 * s), hcol.darkened(0.1), Vector3(sx * 0.037 * s, 0.142 * s, 0.098 * s))
+		brow.rotation.z = -sx * 0.12
+		_sph(head, 0.02 * s, skin, Vector3(sx * 0.108 * s, 0.1 * s, -0.005 * s), Vector3(0.45, 1.0, 0.8))
+	_box(head, Vector3(0.05 * s, 0.008 * s, 0.012 * s), Color(0.42, 0.18, 0.17), Vector3(0, 0.048 * s, 0.098 * s))
 	var hair: Color = look["hair"]
 	var hstyle: int = int(look["hair_style"])
+	if not look["hat"]:
+		# base de pelo (volumen) bajo los mechones procedurales
+		_sph(head, 0.116 * s, hair, Vector3(0, 0.122 * s, -0.016 * s), Vector3(0.93, 0.62 if hstyle == 0 else 0.78, 1.0))
 	if not look["hat"] and _add_people_hair(hair, hstyle):
 		hstyle = -1
 	match hstyle:
@@ -215,7 +269,9 @@ func build_from(p_look: Dictionary) -> void:
 	for side in [-1, 1]:
 		var sh := _joint(spine, Vector3(side * d["sh_x"], d["sh_y"], 0))
 		_sph(sh, 0.055 * b * s, top, Vector3.ZERO)
-		_cap(sh, 0.045 * b * s, d["uarm"] + 0.02 * s, top if true else skin, Vector3(0, -d["uarm"] * 0.5, 0))
+		var ua := _cap(sh, 0.045 * b * s, d["uarm"] + 0.02 * s, top if true else skin, Vector3(0, -d["uarm"] * 0.5, 0))
+		if top_mat != null:
+			ua.material_override = top_mat
 		var el := _joint(sh, Vector3(0, -d["uarm"], 0))
 		_cap(el, 0.04 * b * s, d["farm"] + 0.05 * s, top if sleeve else skin, Vector3(0, -d["farm"] * 0.5, 0))
 		_sph(el, 0.042 * s, skin, Vector3(0, -d["farm"] - 0.015 * s, 0))
@@ -235,6 +291,7 @@ func build_from(p_look: Dictionary) -> void:
 		var kn := _joint(hip, Vector3(0, -d["thigh"], 0))
 		_cap(kn, 0.055 * b * s, d["shin"], leg_col, Vector3(0, -d["shin"] * 0.5 + 0.02 * s, 0))
 		_box(kn, Vector3(0.1 * b * s, 0.06 * s, 0.25 * s), look["shoes"], Vector3(0, -d["shin"] + 0.02 * s, 0.05 * s))
+		_box(kn, Vector3(0.105 * b * s, 0.02 * s, 0.26 * s), Color(0.88, 0.88, 0.85), Vector3(0, -d["shin"] - 0.012 * s, 0.05 * s))   # suela
 		if side < 0:
 			hip_l = hip
 			kn_l = kn
@@ -278,10 +335,23 @@ func _a(j: Node3D, x: float, y: float, z: float, delta: float, k := 14.0) -> voi
 	j.rotation.z = lerp_angle(j.rotation.z, z, w)
 
 ## speed: horizontal speed in m/s. mode: idle, walk, run, hands_up, phone, aim, punch, dance, talk
-func animate(delta: float, speed: float, mode: String) -> void:
+func recoil() -> void:
+	recoil_t = 0.14
+
+## extra (opcional): air (bool), pitch (mirada vertical, rad), turn (rad/s de giro del cuerpo)
+func animate(delta: float, speed: float, mode: String, extra: Dictionary = {}) -> void:
 	if pelvis == null:
 		return
 	t += delta
+	recoil_t = maxf(0.0, recoil_t - delta)
+	_land_t = maxf(0.0, _land_t - delta)
+	# parpadeo
+	_blink_t -= delta
+	var closed: bool = _blink_t < 0.0
+	if _blink_t < -0.12:
+		_blink_t = randf_range(2.2, 5.0)
+	for e in _eyes:
+		e.scale.y = 0.95 * (0.1 if closed else 1.0)
 	flinch_t = maxf(0.0, flinch_t - delta)
 	anim = mode
 	var m := mode
@@ -388,9 +458,43 @@ func animate(delta: float, speed: float, mode: String) -> void:
 		head_rot.x += -0.4 * flinch_t / 0.4
 		l_sh.x = -0.6
 		r_sh.x = -0.6
+	# --- extras: salto/aterrizaje, mirada vertical, giro, retroceso, respiracion
+	var air: bool = bool(extra.get("air", false))
+	if air:
+		l_hip = -0.5
+		r_hip = 0.35
+		l_kn = 0.9
+		r_kn = 0.4
+		l_sh = Vector3(-0.5, 0, -0.8)
+		r_sh = Vector3(-0.5, 0, 0.8)
+		l_el = Vector3(-0.4, 0, 0)
+		r_el = Vector3(-0.4, 0, 0)
+		lean = 0.12
+	elif _was_air:
+		_land_t = 0.18
+	_was_air = air
+	if _land_t > 0.0:
+		var lk: float = _land_t / 0.18
+		py -= 0.12 * s * lk
+		lean += 0.2 * lk
+		l_kn = maxf(l_kn, 0.7 * lk)
+		r_kn = maxf(r_kn, 0.7 * lk)
+	var look_pitch: float = float(extra.get("pitch", 0.0))
+	if m == "aim":
+		r_sh.x -= look_pitch * 0.9
+		l_sh.x -= look_pitch * 0.9
+	head_rot.x += clampf(-look_pitch * 0.45, -0.4, 0.4)
+	if recoil_t > 0.0:
+		var rk: float = recoil_t / 0.14
+		r_sh.x -= 0.4 * rk
+		l_sh.x -= 0.15 * rk
+		lean -= 0.08 * rk
+		head_rot.x -= 0.06 * rk
+	var roll: float = clampf(-float(extra.get("turn", 0.0)) * 0.015, -0.14, 0.14)
+	spine.scale.y = 1.0 + sin(t * 2.2) * 0.008
 	pelvis.position.y = lerpf(pelvis.position.y, py, minf(1.0, delta * 14.0))
 	_a(pelvis, 0, pelvis_yaw, 0, delta)
-	_a(spine, lean, -pelvis_yaw * 0.7, 0, delta)
+	_a(spine, lean, -pelvis_yaw * 0.7, roll, delta)
 	_a(head, head_rot.x, head_rot.y, head_rot.z, delta)
 	_a(hip_l, l_hip, 0, 0, delta)
 	_a(hip_r, r_hip, 0, 0, delta)

@@ -134,9 +134,9 @@ func _process(_dt: float) -> void:
 	var budget: int = 3 if fast_load else 1
 	while budget > 0 and not _chunk_queue.is_empty():
 		var job: Dictionary = _chunk_queue.pop_front()
-		var holder: Node3D = job["holder"]
+		var holder_v: Variant = job["holder"]   # sin tipo: si el trozo ya se descargo, el objeto esta liberado
 		var chunk_k: String = str(job["chunk"])
-		if not is_instance_valid(holder) or not loaded.has(chunk_k):
+		if not is_instance_valid(holder_v) or not loaded.has(chunk_k):
 			continue
 		_build_cell(job)
 		budget -= 1

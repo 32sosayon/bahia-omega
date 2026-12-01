@@ -155,6 +155,9 @@ func _ready() -> void:
 
 	world = SAMap.new()
 	add_child(world)
+	var clouds = preload("res://scripts/craft_clouds.gd").new()   # nubes de cubos estilo Craft (fogleman/craft, MIT)
+	clouds.game = self
+	add_child(clouds)
 
 	ai_data = SAAIDataScript.new()
 	ai_data.load_all(world.assets.port_data)
@@ -821,14 +824,96 @@ func _street_event(delta: float) -> void:
 	_event_t -= delta
 	if _event_t > 0.0 or player.dead or (player.car != null and player.car.speed_kmh() > 95.0):
 		return
-	_event_t = randf_range(45.0, 82.0)
-	var pick: int = randi() % 5
+	_event_t = randf_range(16.0, 34.0)   # la ciudad "respira": algo pasa cada ~25 s
+	var pick: int = randi() % 10
 	match pick:
 		0: _ev_robbery()
 		1: _ev_gang_fight()
 		2: _ev_pursuit()
 		3: _ev_party()
 		4: _ev_crash()
+		5: _ev_busker()
+		6: _ev_dog_walk()
+		7: _ev_breakdown()
+		8: _ev_fireworks()
+		9: _ev_cop_stop()
+
+## Musico callejero con publico: un circulo de bailarines y una luz de neon que pulsa.
+func _ev_busker() -> void:
+	var p = _event_pos(24.0, 52.0)
+	if p == null: return
+	var center: Vector3 = p
+	_mark_event(center)
+	var star := _mk(Mob.Kind.DANCER, center)
+	star.brain.look_pos = player.global_position
+	for i in 6:
+		var a: float = TAU * float(i) / 6.0 + randf() * 0.4
+		_mk(Mob.Kind.CIVIL if i % 2 == 0 else Mob.Kind.DANCER, center + Vector3(cos(a), 0, sin(a)) * randf_range(2.6, 3.6))
+	var lamp := OmniLight3D.new()
+	lamp.light_color = Color(1.0, 0.2, 0.8)
+	lamp.light_energy = 3.0
+	lamp.omni_range = 10.0
+	lamp.position = center + Vector3(0, 2.2, 0)
+	add_child(lamp)
+	var tw := create_tween().set_loops(24)
+	tw.tween_property(lamp, "light_color", Color(0.2, 0.9, 1.0), 0.5)
+	tw.tween_property(lamp, "light_color", Color(1.0, 0.2, 0.8), 0.5)
+	get_tree().create_timer(26.0).timeout.connect(lamp.queue_free)
+	toast("MUSICO CALLEJERO con publico - %s" % _dir_hint(center))
+
+## Alguien pasea al perro; el perro corre alrededor.
+func _ev_dog_walk() -> void:
+	var p = _event_pos(22.0, 50.0)
+	if p == null: return
+	var pos: Vector3 = p
+	var owner_m := _mk(Mob.Kind.CIVIL, pos)
+	var dog := _mk(Mob.Kind.DOG, pos + Vector3(1.0, 0, 0.6))
+	if dog.brain != null and owner_m != null:
+		dog.brain.target = owner_m
+
+## Coche averiado con humo y su dueño mirando el motor.
+func _ev_breakdown() -> void:
+	var p = _event_pos(24.0, 52.0)
+	if p == null: return
+	var pos: Vector3 = p
+	_mark_event(pos)
+	var ids := ["SULTAN", "SAVANNA", "TAHOMA", "VOODOO"]
+	var c := spawn_car(ids[randi() % ids.size()], pos + Vector3(0, 0.8, 0), randf() * TAU, Car.Driver.NONE)
+	c.damage(62.0)
+	var driver_m := _mk(Mob.Kind.CIVIL, pos + c.global_transform.basis.z * 3.2 + c.global_transform.basis.x * 1.8)
+	if driver_m.brain != null:
+		driver_m.brain.look_pos = c.global_position
+	toast("COCHE AVERIADO - %s" % _dir_hint(pos))
+
+## Fuegos artificiales sobre la ciudad (mejor de noche, pero siempre hay).
+func _ev_fireworks() -> void:
+	var p = _event_pos(40.0, 70.0)
+	if p == null: return
+	var pos: Vector3 = p
+	_mark_event(pos)
+	toast("FUEGOS ARTIFICIALES - %s" % _dir_hint(pos))
+	var cols := [Color(1.0, 0.2, 0.7), Color(0.2, 0.95, 1.0), Color(1.0, 0.85, 0.2), Color(0.5, 1.0, 0.4)]
+	for i in 7:
+		get_tree().create_timer(0.8 + float(i) * 1.1).timeout.connect(func():
+			if life != null and is_instance_valid(life):
+				var bp := pos + Vector3(randf_range(-14, 14), randf_range(38, 62), randf_range(-14, 14))
+				life._burst(bp, cols[randi() % cols.size()], 90, 15.0, 2.2))
+
+## Control de policia: patrulla parada detras de un coche con un civil con las manos arriba.
+func _ev_cop_stop() -> void:
+	var p = _event_pos(26.0, 54.0)
+	if p == null: return
+	var pos: Vector3 = p
+	_mark_event(pos)
+	var yaw: float = randf() * TAU
+	var civ_car := spawn_car("GREENWOO", pos + Vector3(0, 0.8, 0), yaw, Car.Driver.NONE)
+	var cop_car := spawn_car("COPCARLA", pos - civ_car.global_transform.basis.z * 6.5 + Vector3(0, 0.8, 0), yaw, Car.Driver.NONE)
+	cop_car.force_siren = true
+	var civ := _mk(Mob.Kind.CIVIL, pos + civ_car.global_transform.basis.x * 2.4)
+	var cop := _mk(Mob.Kind.COP, pos + civ_car.global_transform.basis.x * 3.6 - civ_car.global_transform.basis.z * 2.0)
+	if civ.brain != null:
+		civ.brain.look_pos = cop.global_position
+	toast("CONTROL POLICIAL - %s" % _dir_hint(pos))
 
 func _event_pos(dmin: float = 26.0, dmax: float = 54.0) -> Variant:
 	var n: int = _net_node(ped_net, dmin, dmax)
@@ -943,6 +1028,17 @@ func _debug_hooks() -> void:
 	if _started:
 		_post_frames += 1
 	var is_test: bool = _args.has("--selftest")
+	if _args.has("--events") and _post_frames == 60:
+		var before: int = get_tree().get_nodes_in_group("mob").size()
+		var cars_before: int = get_tree().get_nodes_in_group("car").size()
+		_ev_busker()
+		_ev_dog_walk()
+		_ev_breakdown()
+		_ev_fireworks()
+		_ev_cop_stop()
+		_ev_robbery()
+		_ev_crash()
+		print("[events] mobs %d -> %d, coches %d -> %d" % [before, get_tree().get_nodes_in_group("mob").size(), cars_before, get_tree().get_nodes_in_group("car").size()])
 	if _args.has("--dragon") and _post_frames == 40 and life != null:
 		life.summon_dragon()
 	if _args.has("--dragon") and _post_frames == 240 and life != null and life._dragon != null:
