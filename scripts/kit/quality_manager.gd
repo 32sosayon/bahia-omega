@@ -49,6 +49,13 @@ func _ready() -> void:
 	Engine.max_physics_steps_per_frame = 4
 	if OS.has_feature("mobile"):
 		tier = Tier.MEDIO
+	for a in OS.get_cmdline_user_args():
+		if a == "--cine":
+			tier = Tier.CINE
+			auto_mode = false
+		elif a.begins_with("--tier="):
+			tier = clampi(int(a.substr(7)), 0, 3)
+			auto_mode = false
 	_apply(true)
 
 func _load_cfg() -> void:

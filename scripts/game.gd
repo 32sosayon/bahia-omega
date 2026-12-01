@@ -8,17 +8,17 @@ extends Node3D
 const SAAudioScript := preload("res://scripts/sa_audio.gd")
 const SAAIDataScript := preload("res://scripts/sa_ai_data.gd")
 const GTA6HudScript := preload("res://scripts/gta6_hud.gd")
-const PerfManagerScript := preload("res://scripts/perf_manager.gd")
+# calidad adaptativa: scripts/kit/quality_manager.gd (class QualityManager)
 const PhysicsModScript := preload("res://scripts/physics_mod.gd")
 const SARemasterScript := preload("res://scripts/sa_remaster.gd")
 const LifeScript := preload("res://scripts/life_systems.gd")
 
 const DAY_LENGTH := 420.0
 const SPAWN := Vector3(0.0, 2.5, 2.0)      # Grove Street (cul-de-sac origin)
-const MAX_TRAFFIC := 4
-const MAX_CIVIL := 5
-const MAX_GROVE := 2
-const MAX_DOGS := 1
+var MAX_TRAFFIC: int = 4
+var MAX_CIVIL: int = 5
+var MAX_GROVE: int = 2
+var MAX_DOGS: int = 1
 
 const VISUAL_PRESETS := [
 	{
@@ -166,7 +166,7 @@ func _ready() -> void:
 	physics_mod.game = self
 	add_child(physics_mod)
 
-	perf_mgr = PerfManagerScript.new()
+	perf_mgr = QualityManager.new()
 	perf_mgr.game = self
 	add_child(perf_mgr)
 
@@ -331,7 +331,7 @@ func _apply_visual_preset(idx: int) -> void:
 	env.fog_density = float(p["fog_dens"])
 	env.adjustment_saturation = float(p["sat"])
 	env.adjustment_contrast = float(p["con"])
-	env.glow_enabled = bool(p["glow"])
+	env.glow_enabled = bool(p["glow"]) and (perf_mgr == null or perf_mgr.glow_ok)
 	var dark_now: bool = is_night_or_dusk()
 	for ol in street_lamps:
 		ol.visible = dark_now
@@ -355,7 +355,7 @@ func _update_dynamic_daynight(delta: float) -> void:
 	sky_mat.ground_bottom_color = sky_mat.ground_horizon_color.darkened(0.50)
 	env.fog_light_color = sky_mat.sky_horizon_color.darkened(0.28 * (1.0 - day))
 	env.fog_density = lerpf(0.00058, 0.00038, day)
-	env.glow_enabled = day < 0.35
+	env.glow_enabled = day < 0.35 and (perf_mgr == null or perf_mgr.glow_ok)
 	var dark_dyn: bool = is_night_or_dusk()
 	for ol in street_lamps:
 		ol.visible = dark_dyn
@@ -408,6 +408,10 @@ func handle_menu_input(ev: InputEvent) -> bool:
 		KEY_F10:
 			if perf_mgr != null:
 				toast("Rendimiento: " + perf_mgr.cycle_mode())
+			return true
+		KEY_F11:
+			if perf_mgr != null:
+				toast("Modo: " + perf_mgr.toggle_cine())
 			return true
 		KEY_U:
 			_spawn_next_vehicle()
@@ -594,6 +598,13 @@ func _spawn_initial_grove() -> void:
 			var first := cars[0] as Car
 			player.global_position = first.global_position + Vector3(1.5, 0.2, 0)
 			player.toggle_car()
+
+## Densidad de poblacion segun el nivel de calidad (QualityManager).
+func set_density(dens: float, _prop_dist: float) -> void:
+	MAX_TRAFFIC = maxi(1, int(round(4.0 * dens)))
+	MAX_CIVIL = maxi(1, int(round(5.0 * dens)))
+	MAX_GROVE = maxi(0, int(round(2.0 * dens)))
+	MAX_DOGS = 1 if dens >= 0.8 else 0
 
 func _maintain_population() -> void:
 	var p := player.global_position

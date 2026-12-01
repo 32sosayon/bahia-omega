@@ -255,6 +255,7 @@ func cull_for_camera(cam_pos: Vector3, cam_fwd: Vector3, max_dist: float) -> voi
 		elif d < max_r:
 			var dot_v: float = to.normalized().dot(fwd2)
 			show = dot_v > -0.18
+		n.visible = show
 		if show:
 			new_vis.append(k)
 			vis += 1
