@@ -1,77 +1,96 @@
 class_name QualityManager
 extends Node
-## Calidad adaptativa del kit comun: niveles BAJO / MEDIO / ALTO / CINE 24 + resolucion dinamica (DRS).
-## Objetivo: 60 fps en cualquier dispositivo (24 fps en CINE, que se siente cinematografico).
-## Modos del selector (F10 / menu CALIDAD): AUTO -> BAJO -> MEDIO -> ALTO -> CINE 24 -> AUTO.
-## F11 / menu CINE 24: alterna el modo cine.
-
+## Perfil de efectos, escala fija y límite de FPS independientes.
 enum Tier { BAJO, MEDIO, ALTO, CINE }
-const NAMES := ["BAJO", "MEDIO", "ALTO", "CINE 24"]
+enum HudMode { COMPLETE, MINIMAL, VOXEL }
+const HUD_NAMES := ["Completo", "Mínimo", "Voxel"]
+const NAMES := ["BAJO", "MEDIO", "ALTO", "CINE"]
 const CFG_PATH := "user://quality.cfg"
-# scale/smin/smax: escala 3D inicial/minima/maxima; cull: distancia de dibujo del mapa; prop: visibilidad de props (m);
-# shadow/msaa/glow: efectos; fps: objetivo; phys: ticks de fisica; dens: densidad de NPC y trafico.
+const FPS_OPTIONS := [24, 30, 40, 60, 0]
+const SCALE_OPTIONS := [1.0, 0.90, 0.80, 0.67, 0.50]
 const TIERS := [
-	{"scale": 0.60, "smin": 0.40, "smax": 0.75, "cull": 96.0, "prop": 45.0, "shadow": false, "msaa": 0, "glow": false, "fps": 60, "phys": 30, "dens": 0.5},
-	{"scale": 0.75, "smin": 0.50, "smax": 0.90, "cull": 132.0, "prop": 70.0, "shadow": false, "msaa": 0, "glow": true, "fps": 60, "phys": 45, "dens": 0.8},
-	{"scale": 0.90, "smin": 0.60, "smax": 1.00, "cull": 170.0, "prop": 110.0, "shadow": true, "msaa": 2, "glow": true, "fps": 60, "phys": 60, "dens": 1.0},
-	{"scale": 1.00, "smin": 0.60, "smax": 1.00, "cull": 170.0, "prop": 110.0, "shadow": true, "msaa": 2, "glow": true, "fps": 24, "phys": 60, "dens": 1.0},
+	{"cull": 112.0, "prop": 45.0, "shadow": false, "msaa": 0, "glow": false, "dens": 0.5},
+	{"cull": 144.0, "prop": 70.0, "shadow": false, "msaa": 0, "glow": true, "dens": 0.8},
+	{"cull": 170.0, "prop": 110.0, "shadow": true, "msaa": 2, "glow": true, "dens": 1.0},
+	{"cull": 170.0, "prop": 110.0, "shadow": true, "msaa": 2, "glow": true, "dens": 1.0},
 ]
 
 var game: Node3D = null
 var tier: int = Tier.MEDIO
 var auto_mode: bool = true              # true: el nivel se elige solo con un mini benchmark
 var glow_ok: bool = true                # el juego consulta esto antes de activar el glow
-var cur_scale: float = 0.75
+var cur_scale: float = 1.0
+var fps_limit: int = 24
+var render_scale: float = 1.0
+var hud_mode: int = HudMode.COMPLETE
+# Legacy helper used by old scenes/tests; it is a view over the new setting.
+var hud_minimal: bool:
+	get:
+		return hud_mode == HudMode.MINIMAL
+var fullscreen: bool = false
 var cur_cull_dist: float = 132.0
 var cur_draw_calls: int = 0
-var cinema: CinemaMode = null
 
-var _prev_tier: int = Tier.MEDIO
 var _sample_t: float = 0.0
 var _cull_t: float = 0.0
 var _acc_t: float = 0.0
 var _acc_n: int = 0
 var _fps_smooth: float = 45.0
-var _good_t: float = 0.0
 var _bad_t: float = 0.0
 var _bench_t: float = 0.0
-var _bench_n: int = 0
 var _bench_done: bool = false
 var _since_change: float = 0.0
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	cinema = CinemaMode.new()
-	add_child(cinema)
 	_load_cfg()
 	# el motor interpola la fisica entre ticks (suavidad visual con ticks bajos)
 	get_tree().physics_interpolation = true
 	Engine.max_physics_steps_per_frame = 4
-	if OS.has_feature("mobile"):
-		tier = Tier.MEDIO
+	Engine.physics_ticks_per_second = 45 if OS.has_feature("mobile") else 60
 	for a in OS.get_cmdline_user_args():
 		if a == "--cine":
-			tier = Tier.CINE
-			auto_mode = false
+			fps_limit = 24
 		elif a.begins_with("--tier="):
-			tier = clampi(int(a.substr(7)), 0, 3)
+			tier = clampi(int(a.substr(7)), 0, Tier.ALTO)
 			auto_mode = false
+		elif a.begins_with("--fps=") and a.substr(6).is_valid_int() and int(a.substr(6)) in FPS_OPTIONS:
+			fps_limit = int(a.substr(6))
+		elif a.begins_with("--render-scale="):
+			var scale: float = float(a.substr(15))
+			if _scale_index(scale) >= 0:
+				render_scale = SCALE_OPTIONS[_scale_index(scale)]
 	_apply(true)
+	if fullscreen and DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 func _load_cfg() -> void:
 	var cf := ConfigFile.new()
 	if cf.load(CFG_PATH) != OK:
 		return
 	auto_mode = bool(cf.get_value("quality", "auto", true))
-	tier = clampi(int(cf.get_value("quality", "tier", Tier.MEDIO)), 0, 3)
-	_prev_tier = clampi(int(cf.get_value("quality", "prev", Tier.MEDIO)), 0, 2)
+	var old_tier := int(cf.get_value("quality", "tier", Tier.MEDIO))
+	tier = clampi(old_tier if old_tier != Tier.CINE else Tier.MEDIO, Tier.BAJO, Tier.ALTO)
+	fps_limit = int(cf.get_value("video", "fps_limit", 24))
+	if not fps_limit in FPS_OPTIONS:
+		fps_limit = 24
+	var scale_idx := _scale_index(float(cf.get_value("video", "render_scale", 1.0)))
+	render_scale = SCALE_OPTIONS[scale_idx] if scale_idx >= 0 else 1.0
+	var fallback := HudMode.MINIMAL if bool(cf.get_value("hud", "minimal", false)) else HudMode.COMPLETE
+	var value := int(cf.get_value("hud", "mode", fallback))
+	hud_mode = value if value >= 0 and value < HUD_NAMES.size() else fallback
+	fullscreen = bool(cf.get_value("video", "fullscreen", false))
 	_bench_done = not auto_mode
 
 func _save_cfg() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("quality", "auto", auto_mode)
 	cf.set_value("quality", "tier", tier)
-	cf.set_value("quality", "prev", _prev_tier)
+	cf.set_value("video", "fps_limit", fps_limit)
+	cf.set_value("video", "render_scale", render_scale)
+	cf.set_value("hud", "minimal", hud_minimal)
+	cf.set_value("hud", "mode", hud_mode)
+	cf.set_value("video", "fullscreen", fullscreen)
 	cf.save(CFG_PATH)
 
 # ------------------------------------------------------------------ API publica (compatible con el antiguo PerfManager)
@@ -79,11 +98,10 @@ func cycle_mode() -> String:
 	if auto_mode:
 		auto_mode = false
 		tier = Tier.BAJO
-	elif tier == Tier.CINE:
+	elif tier >= Tier.ALTO:
 		auto_mode = true
 		_bench_done = false
 		_bench_t = 0.0
-		_bench_n = 0
 		tier = Tier.MEDIO
 	else:
 		tier += 1
@@ -91,16 +109,61 @@ func cycle_mode() -> String:
 	_apply(true)
 	return mode_text()
 
-func toggle_cine() -> String:
-	if tier == Tier.CINE:
-		tier = _prev_tier
-	else:
-		_prev_tier = tier
-		tier = Tier.CINE
-		auto_mode = false
+func _scale_index(scale: float) -> int:
+	for i in SCALE_OPTIONS.size():
+		if is_equal_approx(scale, float(SCALE_OPTIONS[i])):
+			return i
+	return -1
+
+func set_fps_limit(fps: int) -> void:
+	if not fps in FPS_OPTIONS:
+		return
+	fps_limit = fps
+	_reset_sample()
+	Engine.max_fps = fps_limit
+	# At 24 FPS, 60 Hz VSync can force irregular frame steps. Leave VSync for
+	# the 60 FPS preset; the explicitly selected low cap owns pacing.
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if fps_limit == 60 else DisplayServer.VSYNC_DISABLED)
 	_save_cfg()
-	_apply(true)
-	return mode_text()
+
+func cycle_fps() -> String:
+	var index := FPS_OPTIONS.find(fps_limit)
+	set_fps_limit(FPS_OPTIONS[posmod(index + 1, FPS_OPTIONS.size())])
+	return fps_label()
+
+func fps_label() -> String:
+	return "%d FPS" % fps_limit if fps_limit > 0 else "Sin límite de FPS"
+
+func set_render_scale(scale: float) -> void:
+	var index := _scale_index(scale)
+	if index < 0:
+		return
+	render_scale = SCALE_OPTIONS[index]
+	_reset_sample()
+	cur_scale = render_scale
+	get_viewport().scaling_3d_scale = cur_scale
+	_save_cfg()
+
+func set_fullscreen(on: bool) -> void:
+	fullscreen = on
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if on else DisplayServer.WINDOW_MODE_WINDOWED)
+	_save_cfg()
+
+func set_hud_mode(mode: int) -> void:
+	if mode < 0 or mode >= HUD_NAMES.size():
+		return
+	hud_mode = mode
+	_save_cfg()
+
+func set_hud_minimal(on: bool) -> void:
+	set_hud_mode(HudMode.MINIMAL if on else HudMode.COMPLETE)
+
+func toggle_cine() -> String:
+	# Compatibility with previous call sites: no blur or resolution change.
+	set_fps_limit(60 if fps_limit == 24 else 24)
+	return fps_label()
 
 func mode_text() -> String:
 	return ("AUTO (%s)" % NAMES[tier]) if auto_mode else NAMES[tier]
@@ -109,23 +172,21 @@ func mode_label() -> String:
 	return "%s %d%%" % [mode_text(), int(round(cur_scale * 100.0))]
 
 func target_fps() -> float:
-	return float(TIERS[tier]["fps"])
+	return float(fps_limit) if fps_limit > 0 else 60.0
 
 # ------------------------------------------------------------------ aplicar nivel
 func _apply(reset_scale: bool) -> void:
 	var t: Dictionary = TIERS[tier]
 	if reset_scale:
-		cur_scale = float(t["scale"])
 		cur_cull_dist = float(t["cull"])
-	cur_scale = clampf(cur_scale, float(t["smin"]), float(t["smax"]))
-	Engine.max_fps = int(t["fps"])
-	Engine.physics_ticks_per_second = int(t["phys"])
+	cur_scale = render_scale
+	Engine.max_fps = fps_limit
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if fps_limit == 60 else DisplayServer.VSYNC_DISABLED)
 	var vp := get_viewport()
 	vp.scaling_3d_scale = cur_scale
 	vp.msaa_3d = Viewport.MSAA_2X if int(t["msaa"]) >= 2 else Viewport.MSAA_DISABLED
 	glow_ok = bool(t["glow"])
-	if cinema != null:
-		cinema.set_enabled(tier == Tier.CINE)
 	if game != null:
 		var sun = game.get("sun")
 		if sun != null:
@@ -138,14 +199,19 @@ func _apply(reset_scale: bool) -> void:
 			env.glow_enabled = false
 		if game.has_method("set_density"):
 			game.set_density(float(t["dens"]), float(t["prop"]))
+	_reset_sample()
+
+func _reset_sample() -> void:
 	_since_change = 0.0
-	_good_t = 0.0
 	_bad_t = 0.0
-	_fps_smooth = float(t["fps"]) * 0.8
+	_acc_t = 0.0
+	_acc_n = 0
+	_sample_t = 0.5
+	_fps_smooth = target_fps()
 
 # ------------------------------------------------------------------ bucle
 func _process(delta: float) -> void:
-	if game == null:
+	if game == null or get_tree().paused:
 		return
 	_since_change += delta
 	_acc_t += delta
@@ -157,7 +223,8 @@ func _process(delta: float) -> void:
 		var pl = game.get("player")
 		var world_ref = game.get("world")
 		if pl != null and pl.get("cam") != null and world_ref != null and world_ref.has_method("cull_for_camera"):
-			var cam: Camera3D = pl.cam
+			var active_cam := get_viewport().get_camera_3d()
+			var cam: Camera3D = active_cam if is_instance_valid(active_cam) else pl.cam
 			world_ref.cull_for_camera(cam.global_position, -cam.global_transform.basis.z, cur_cull_dist)
 			cam.far = clampf(cur_cull_dist + 85.0, 165.0, 320.0)
 	# muestreo de fps cada 0.5 s (con los delta reales, independiente del vsync)
@@ -175,49 +242,27 @@ func _process(delta: float) -> void:
 		var w = game.get("world")
 		if game.get("_started") == true and w != null and w._chunk_queue.is_empty():
 			_bench_t += 0.5
-			_bench_n += 1
 			if _bench_t >= 4.5:
 				_bench_done = true
 				_choose_tier_from_bench()
 		return
-	if _since_change < 2.0:
-		return
-	_drs_step()
+	if auto_mode and _since_change >= 2.0:
+		_adjust_effects()
 
 func _choose_tier_from_bench() -> void:
-	var f: float = _fps_smooth
-	var mobile: bool = OS.has_feature("mobile")
-	var pick: int = Tier.BAJO
-	if f >= 52.0:
-		pick = Tier.MEDIO if mobile else Tier.ALTO
-	elif f >= 34.0:
-		pick = Tier.MEDIO
-	tier = pick
-	_save_cfg()
+	# A capped benchmark can't measure potential headroom. Don't choose a
+	# lower tier just because the player selected 24 FPS instead of 60.
+	if _fps_smooth < target_fps() * 0.83:
+		tier = maxi(Tier.BAJO, tier - 1)
+	elif fps_limit == 0 and _fps_smooth >= 52.0 and not OS.has_feature("mobile"):
+		tier = Tier.ALTO
 	_apply(true)
-	if game != null and game.has_method("toast"):
-		game.toast("Calidad automatica: %s (%d fps medidos)" % [NAMES[tier], int(f)])
 
-func _drs_step() -> void:
-	var t: Dictionary = TIERS[tier]
-	var target: float = float(t["fps"])
-	if _fps_smooth < target * 0.88:
-		_good_t = 0.0
+func _adjust_effects() -> void:
+	if _fps_smooth < target_fps() * 0.81:
 		_bad_t += 0.5
-		cur_scale = maxf(float(t["smin"]), cur_scale - 0.05)
-		cur_cull_dist = maxf(70.0, cur_cull_dist - 8.0)
-		get_viewport().scaling_3d_scale = cur_scale
-		# si ya estamos en el minimo y sigue mal, bajar de nivel (solo en AUTO)
-		if auto_mode and cur_scale <= float(t["smin"]) + 0.001 and _bad_t >= 6.0 and tier > Tier.BAJO:
+		if _bad_t >= 6.0 and tier > Tier.BAJO:
 			tier -= 1
 			_apply(true)
-	elif _fps_smooth > target * 0.96:
-		_bad_t = 0.0
-		_good_t += 0.5
-		if _good_t >= 3.0:
-			_good_t = 0.0
-			cur_scale = minf(float(t["smax"]), cur_scale + 0.025)
-			cur_cull_dist = minf(float(t["cull"]), cur_cull_dist + 6.0)
-			get_viewport().scaling_3d_scale = cur_scale
 	else:
-		_good_t = 0.0
+		_bad_t = 0.0
