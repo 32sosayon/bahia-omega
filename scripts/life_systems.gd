@@ -580,7 +580,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 		KEY_P:
 			_pet_press()
 		KEY_F6:
-			_start_trip(-1)
+			if ev.shift_pressed:
+				_start_trip(-1)
+				get_viewport().set_input_as_handled()
 		KEY_F2:
 			_spawn_crash_arena()
 		KEY_F3:

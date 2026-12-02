@@ -20,7 +20,11 @@ var _fps_buttons: ButtonGroup
 var _scale_buttons: ButtonGroup
 var _saved_paused: bool = false
 var _saved_pointer: Input.MouseMode = Input.MOUSE_MODE_CAPTURED
-var _minimal_fallback: bool = false
+var _mode_fallback: int = QualityManager.HudMode.COMPLETE
+
+const HEART_PIXELS := [
+	"0110110", "1111111", "1111111", "0111110", "0011100", "0001000"
+]
 
 const STATE_LABELS := {
 	MobBrain.S.WANDER: "CAMINANDO",
@@ -38,27 +42,49 @@ const STATE_LABELS := {
 }
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# The HUD sits immediately under a CanvasLayer, not a Control. Its
+	# explicit logical size keeps anchored children on-screen there.
+	set_anchors_preset(Control.PRESET_TOP_LEFT)
+	size = get_viewport_rect().size
+	get_viewport().size_changed.connect(_sync_layout)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build_interface_controls()
 
+func _sync_layout() -> void:
+	size = get_viewport_rect().size
+	if is_instance_valid(_settings):
+		_center_settings()
+
 func _quality() -> QualityManager:
 	return game.get("perf_mgr") as QualityManager if is_instance_valid(game) else null
 
-func is_minimal() -> bool:
+func interface_mode() -> int:
 	var q := _quality()
-	return q.hud_minimal if q != null else _minimal_fallback
+	return q.hud_mode if q != null else _mode_fallback
+
+func is_minimal() -> bool:
+	return interface_mode() == QualityManager.HudMode.MINIMAL
+
+func is_voxel() -> bool:
+	return interface_mode() == QualityManager.HudMode.VOXEL
+
+func set_interface(mode: int, notify: bool = true) -> void:
+	if mode < 0 or mode >= QualityManager.HUD_NAMES.size():
+		return
+	_mode_fallback = mode
+	var q := _quality()
+	if q != null and q.hud_mode != mode:
+		q.set_hud_mode(mode)
+	if _interface_button != null:
+		_interface_button.text = "HUD %s · F9" % QualityManager.HUD_NAMES[mode]
+	if notify:
+		show_toast("Interfaz: " + QualityManager.HUD_NAMES[mode], 1.4)
+	_refresh_settings()
+	queue_redraw()
 
 func _toggle_interface() -> void:
-	var next := not is_minimal()
-	_minimal_fallback = next
-	var q := _quality()
-	if q != null:
-		q.set_hud_minimal(next)
-	_interface_button.text = "HUD mínimo · F9" if next else "HUD completo · F9"
-	show_toast("Interfaz mínima activada" if next else "Interfaz completa activada", 1.4)
-	_refresh_settings()
+	set_interface(posmod(interface_mode() + 1, QualityManager.HUD_NAMES.size()))
 
 func handle_interface_input(ev: InputEvent) -> bool:
 	if not ev is InputEventKey or not ev.pressed or ev.echo or ev.ctrl_pressed or ev.alt_pressed or ev.meta_pressed:
@@ -137,8 +163,8 @@ func _make_option_button(row: HBoxContainer, title: String, group: ButtonGroup =
 
 func _build_interface_controls() -> void:
 	_interface_button = Button.new()
-	_interface_button.text = "HUD mínimo · F9" if is_minimal() else "HUD completo · F9"
-	_interface_button.tooltip_text = "Cambiar entre las dos interfaces"
+	_interface_button.text = "HUD %s · F9" % QualityManager.HUD_NAMES[interface_mode()]
+	_interface_button.tooltip_text = "Cambiar HUD: completo, mínimo y voxel"
 	_interface_button.focus_mode = Control.FOCUS_NONE
 	add_child(_interface_button)
 	_interface_button.anchor_left = 1.0
@@ -255,8 +281,11 @@ func _draw() -> void:
 		return
 	var vp := get_viewport_rect().size
 	var font := ThemeDB.fallback_font
-	if is_minimal():
-		_draw_minimal(player, font, vp)
+	if is_minimal() or is_voxel():
+		if is_voxel():
+			_draw_voxel(player, font, vp)
+		else:
+			_draw_minimal(player, font, vp)
 		_draw_overlays(font, vp)
 		return
 
@@ -424,7 +453,7 @@ func _draw() -> void:
 
 	var foot := Rect2(14, vp.y - 24, vp.x - 28, 18)
 	draw_rect(foot, Color(0.02, 0.03, 0.06, 0.78), true)
-	draw_string(font, Vector2(22, vp.y - 11), "[WASD] Mover | [RMB] Apuntar | [E] Auto | [U] 15 Autos | [G/H/X] Hablar/Provocar/Propina | [M] Mapa | [F7] Clima | [F8] Look | [F9] HUD | [F10] Video | [F11] FPS | [F1] Ayuda", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.84, 0.90, 0.96))
+	draw_string(font, Vector2(22, vp.y - 11), "[WASD] Mover | [RMB] Apuntar | [E] Auto | [U] 15 Autos | [G/H/X] Hablar/Provocar/Propina | [M] Mapa | [F6] MCPY | [F9] HUD | [F10] Video | [F11] FPS | [F1] Ayuda", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.84, 0.90, 0.96))
 
 	_draw_overlays(font, vp)
 
@@ -445,6 +474,79 @@ func _draw_minimal(player: Player, font: Font, vp: Vector2) -> void:
 		var x := (vp.x - font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x) * 0.5
 		draw_string_outline(font, Vector2(x, vp.y - 36), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 4, Color(0.04, 0.06, 0.08))
 		draw_string(font, Vector2(x, vp.y - 36), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
+
+func _draw_voxel(player: Player, font: Font, vp: Vector2) -> void:
+	var center := (vp * 0.5).round()
+	var bright := Color(1.0, 1.0, 0.97, 0.96)
+	var dark := Color(0.04, 0.045, 0.038, 0.94)
+	draw_rect(Rect2(center - Vector2(8, 2), Vector2(16, 4)), dark)
+	draw_rect(Rect2(center - Vector2(2, 8), Vector2(4, 16)), dark)
+	draw_rect(Rect2(center - Vector2(7, 1), Vector2(14, 2)), bright)
+	draw_rect(Rect2(center - Vector2(1, 7), Vector2(2, 14)), bright)
+
+	var total := Player.SLOTS.size()
+	var slot_px := clampf(floorf((vp.x - 28.0) / float(total)), 18.0, 49.0)
+	var strip_w := slot_px * float(total)
+	var strip := Vector2(floorf((vp.x - strip_w) * 0.5), floorf(vp.y - slot_px - 19.0))
+	draw_rect(Rect2(strip - Vector2(3, 3), Vector2(strip_w + 6.0, slot_px + 6.0)), dark)
+	var palette: PackedInt32Array = player._block_palette
+	var block_id: int = palette[posmod(player._block_selection, palette.size())] if not palette.is_empty() else Blocks.STONE
+	var block_color := Blocks.color(block_id)
+	var cell_font := 11 if slot_px >= 38.0 else 8
+	for i in total:
+		var b := Rect2(strip + Vector2(slot_px * float(i), 0), Vector2(slot_px, slot_px))
+		var selected := i == player.slot
+		draw_rect(b.grow(-1), Color(0.35, 0.41, 0.31, 0.94) if selected else Color(0.17, 0.21, 0.16, 0.89))
+		draw_rect(b.grow(-1), Color(0.93, 0.98, 0.76) if selected else Color(0.41, 0.45, 0.37, 0.85), false, 2.0 if selected else 1.0)
+		draw_string(font, b.position + Vector2(5, 13), str(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, cell_font, bright)
+		if i == total - 1:
+			var px := b.position + Vector2(slot_px * 0.33, slot_px * 0.37)
+			var sz := floorf(slot_px * 0.36)
+			draw_rect(Rect2(px + Vector2(3, 3), Vector2(sz, sz)), block_color.darkened(0.38))
+			draw_rect(Rect2(px, Vector2(sz, sz)), block_color)
+			draw_rect(Rect2(px, Vector2(sz, maxf(2.0, sz * 0.23))), block_color.lightened(0.28))
+		else:
+			var label: String = Player.SLOTS[i].substr(0, 5 if slot_px >= 40.0 else 3)
+			var label_pos := b.position + Vector2(3, slot_px - 6.0)
+			draw_string(font, label_pos, label, HORIZONTAL_ALIGNMENT_CENTER, int(slot_px - 6.0), cell_font, bright)
+
+	var unit := 2.0 if slot_px >= 38.0 else 1.0
+	var heart_gap := 8.0 * unit
+	var heart_pos := strip + Vector2(0, -19.0)
+	for i in 10:
+		var level := clampf((player.health / 10.0) - float(i), 0.0, 1.0)
+		_draw_pixel_heart(heart_pos + Vector2(float(i) * heart_gap, 0), level, unit)
+	var st_w := minf(strip_w * 0.30, 104.0)
+	_draw_bar(font, strip + Vector2(strip_w - st_w, -17.0), Vector2(st_w, 9.0), player.stamina / 100.0, Color(0.66, 0.79, 0.35), "")
+	if player.armor > 0.0:
+		_draw_bar(font, strip + Vector2(strip_w - st_w, -27.0), Vector2(st_w, 5.0), player.armor / 100.0, Color(0.43, 0.72, 0.86), "")
+
+	var equipped := str(player.current_weapon().get("name", ""))
+	var line := equipped
+	if player.slot == total - 1:
+		line += "   [Tab] Catálogo · [Clic der.] Colocar"
+	if player.car != null and is_instance_valid(player.car):
+		line = "%s   %d km/h" % [line, int(round(player.car.speed_kmh()))]
+	var xpos := (vp.x - font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x) * 0.5
+	draw_string_outline(font, Vector2(xpos, strip.y - 32.0), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, dark)
+	draw_string(font, Vector2(xpos, strip.y - 32.0), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, bright)
+	var near: Mob = game.get("crosshair_mob")
+	if is_instance_valid(near) and not near.dead_flag():
+		var prompt := "[G] Hablar · [Y] Reclutar" if near.kind == Mob.Kind.GROVE else "[G] Hablar"
+		var w := font.get_string_size(prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		draw_string_outline(font, Vector2((vp.x - w) * 0.5, strip.y - 51.0), prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, dark)
+		draw_string(font, Vector2((vp.x - w) * 0.5, strip.y - 51.0), prompt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, bright)
+
+func _draw_pixel_heart(at: Vector2, fill: float, unit: float) -> void:
+	for y in HEART_PIXELS.size():
+		var row: String = HEART_PIXELS[y]
+		for x in row.length():
+			if row.substr(x, 1) != "1":
+				continue
+			var col := Color(0.32, 0.21, 0.20, 0.94)
+			if (float(x) + 0.5) / float(row.length()) <= fill:
+				col = Color(0.91, 0.31, 0.25) if y < 3 else Color(0.73, 0.20, 0.19)
+			draw_rect(Rect2(at + Vector2(float(x), float(y)) * unit, Vector2.ONE * unit), col)
 
 func _draw_overlays(font: Font, vp: Vector2) -> void:
 	var tr_x: float = vp.x - 252.0
@@ -486,7 +588,8 @@ func _draw_overlays(font: Font, vp: Vector2) -> void:
 			"IA SOCIAL GTA 6: Apunta a un NPC -> [G] Saludar | [H] Provocar | [Y] Reclutar Grove Street",
 			"VEHICULOS: [E/F] Subir/Bajar | [U] Spawnear 15 autos reales | [Shift] Nitro | [Space] Drift | [H] Hidraulica",
 			"MUNDO: [M] Viaje Rapido (9 lugares) | [K] Cambiar Skin (27 peds) | [V] Camara | [F8] Look GTA 6 | [T] Hora",
-			"EXTRAS: [F9] Cambiar HUD | [F10] Video | [F11] Límite de FPS"
+			"EXTRAS: [F6] Mundo MCPY | [N] Élitras en el aire | [Mayús + Espacio] Cohete",
+			"VIDEO: [F9] Cambiar HUD | [F10] Video | [F11] Límite de FPS | [M→5] Aeropuerto"
 		]
 		for i in lines.size():
 			draw_string(font, hr.position + Vector2(18, 60 + i * 32), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.90, 0.95, 1.0))

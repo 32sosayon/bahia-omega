@@ -5,6 +5,7 @@ extends CharacterBody3D
 ## Grove Street homie recruitment, and vehicle driving.
 
 const PedAnimatorScript := preload("res://scripts/ped_animator.gd")
+const ElytraFlight := preload("res://scripts/kit/elytra_flight.gd")
 
 const SLOTS := ["Bate", "Katana", "Colt 45", "Micro Uzi", "Escopeta", "AK-47", "Granada", "RPG", "Bloque"]
 const WEAPON_DEFS := [
@@ -44,6 +45,8 @@ var cam_dist: float = 4.6
 var cam_mode: int = 0       # 0 = GTA 6 Dynamic, 1 = Close Shoulder, 2 = First Person
 var first_person: bool = false
 var fly: bool = false
+var elytra := ElytraFlight.new()
+var _elytra_mesh: MeshInstance3D
 var crouching: bool = false
 var aiming: bool = false
 var slot: int = 2           # Start with Colt .45 ready
@@ -117,6 +120,8 @@ func _ready() -> void:
 	ped_holder = Node3D.new()
 	ped_holder.rotation.y = PI   # GTA skinned peds face -Z; rotate PI so local +Z is face
 	body_root.add_child(ped_holder)
+	_elytra_mesh = _create_elytra_mesh()
+	body_root.add_child(_elytra_mesh)
 
 	if assets != null:
 		body_root.add_child(assets.create_contact_shadow(0.46, 0.46, 0.52))
@@ -150,6 +155,53 @@ func _ready() -> void:
 	outline.top_level = true
 	add_child(outline)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _create_elytra_mesh() -> MeshInstance3D:
+	var geometry := SurfaceTool.new()
+	geometry.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for side: float in [-1.0, 1.0]:
+		var hinge := Vector3(side * 0.17, 1.43, -0.19)
+		var outer := Vector3(side * 1.15, 1.31, -0.43)
+		var tip := Vector3(side * 1.51, 1.13, -0.84)
+		var tail := Vector3(side * 0.32, 1.13, -0.83)
+		for point in [hinge, outer, tip, hinge, tip, tail]:
+			geometry.add_vertex(point)
+	geometry.generate_normals()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("#55564f")
+	mat.roughness = 0.84
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var vis := MeshInstance3D.new()
+	vis.mesh = geometry.commit()
+	vis.material_override = mat
+	vis.visible = false
+	return vis
+
+func _set_elytra_visual() -> void:
+	if is_instance_valid(_elytra_mesh):
+		_elytra_mesh.visible = elytra.active and car == null and not dead
+	floor_snap_length = 0.0 if elytra.active else 0.55
+
+func _toggle_elytra() -> void:
+	if not enabled or dead or car != null or fly:
+		return
+	if elytra.toggle(is_on_floor(), velocity.y):
+		if elytra.active:
+			aiming = false
+			crouching = false
+		_set_elytra_visual()
+		if game != null:
+			game.toast("Élitros abiertos · Mayús+Espacio: cohete (%d)" % elytra.rockets if elytra.active else "Élitros cerrados")
+	elif game != null:
+		game.toast("Salta desde altura y pulsa N al bajar")
+
+func _boost_elytra() -> void:
+	if elytra.request_boost() and game != null:
+		game.toast("Impulso · %d cohetes" % elytra.rockets)
+		if game.has_method("play_sfx"):
+			game.play_sfx("wind", -10.0, 1.15)
+	elif elytra.rockets <= 0 and game != null:
+		game.toast("Sin cohetes: aterriza para recargar")
 
 func current_skin_name() -> String:
 	if skins.is_empty():
@@ -273,6 +325,13 @@ func _unhandled_input(ev: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 		match k:
+			KEY_N:
+				_toggle_elytra()
+				get_viewport().set_input_as_handled()
+			KEY_SPACE:
+				if ev.shift_pressed and elytra.active:
+					_boost_elytra()
+					get_viewport().set_input_as_handled()
 			KEY_ESCAPE:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 			KEY_E, KEY_F:
@@ -311,6 +370,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_F4:
 				if ev.ctrl_pressed:
 					fly = not fly
+					elytra.cancel()
+					_set_elytra_visual()
 					get_viewport().set_input_as_handled()
 					if game != null:
 						game.toast("Modo Vuelo: " + ("ON" if fly else "OFF"))
@@ -402,6 +463,8 @@ func toggle_car() -> void:
 		return
 	if best.driver == Car.Driver.AI or best.driver == Car.Driver.COP:
 		game.on_carjack(best)
+	elytra.cancel()
+	_set_elytra_visual()
 	car = best
 	car.driver = Car.Driver.PLAYER
 	body_root.visible = false
@@ -445,6 +508,9 @@ func _physics_process(delta: float) -> void:
 			muzzle_light.visible = false
 
 	if not enabled or dead:
+		if elytra.active:
+			elytra.cancel()
+			_set_elytra_visual()
 		if dead and animator != null:
 			animator.update(delta, {"dead": true})
 		_update_camera(delta)
@@ -463,10 +529,10 @@ func _physics_process(delta: float) -> void:
 	else:
 		var w: Dictionary = current_weapon()
 		var can_aim: bool = (not bool(w.get("melee", false))) and (not bool(w.get("block", false)))
-		aiming = can_aim and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+		aiming = not elytra.active and can_aim and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 		_walk(delta)
 		cd -= delta
-		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and cd <= 0.0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		if not elytra.active and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and cd <= 0.0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			_use()
 	_update_camera(delta)
 	_update_outline()
@@ -484,7 +550,7 @@ func _walk(delta: float) -> void:
 		analog = clampf(TouchState.move.length(), 0.0, 1.0)
 	dir = dir.normalized()
 
-	var want_sprint: bool = Input.is_physical_key_pressed(KEY_SHIFT) and dir.length() > 0.1 and not aiming and not crouching and stamina > 4.0
+	var want_sprint: bool = not elytra.active and Input.is_physical_key_pressed(KEY_SHIFT) and dir.length() > 0.1 and not aiming and not crouching and stamina > 4.0
 	if want_sprint:
 		stamina = maxf(0.0, stamina - 18.0 * delta)
 	else:
@@ -494,14 +560,22 @@ func _walk(delta: float) -> void:
 	if analog < 0.999 and not want_sprint:
 		spd *= lerpf(0.3, 1.0, analog)
 	var prev_yaw: float = body_root.rotation.y
-	if aiming:
+	if elytra.active:
+		var face := -bas.z
+		body_root.rotation.y = lerp_angle(prev_yaw, atan2(face.x, face.z), minf(1.0, delta * 6.0))
+	elif aiming:
 		var cam_fwd := -bas.z
 		body_root.rotation.y = lerp_angle(prev_yaw, atan2(cam_fwd.x, cam_fwd.z), minf(1.0, delta * 15.0))
 	elif dir.length() > 0.1:
 		body_root.rotation.y = lerp_angle(prev_yaw, atan2(dir.x, dir.z), minf(1.0, delta * 11.0))
 	_turn_rate = wrapf(body_root.rotation.y - prev_yaw, -PI, PI) / maxf(0.001, delta)
 
-	if fly:
+	var gliding := elytra.active
+	if gliding:
+		var view_dir := -(bas * Basis(Vector3.RIGHT, pitch)).z
+		velocity = elytra.step(velocity, view_dir, delta)
+		_fall_v = minf(0.0, velocity.y)
+	elif fly:
 		var up: float = 0.0
 		if Input.is_physical_key_pressed(KEY_SPACE): up += 1.0
 		if Input.is_physical_key_pressed(KEY_CTRL): up -= 1.0
@@ -522,6 +596,14 @@ func _walk(delta: float) -> void:
 			velocity.y = maxf(velocity.y - 20.5 * delta, -22.0)
 			_fall_v = velocity.y
 	move_and_slide()
+	if is_on_floor() and not fly and (gliding or elytra.rockets < ElytraFlight.MAX_ROCKETS):
+		var impact := _fall_v
+		elytra.land()
+		_set_elytra_visual()
+		if gliding:
+			_fall_v = 0.0
+			if impact < -14.0:
+				damage((-impact - 14.0) * 4.0, Vector3.ZERO)
 	var real := get_real_velocity()
 	var flat := Vector3(real.x, 0.0, real.z)
 	var hspd := flat.length()
@@ -768,6 +850,8 @@ func respawn(at: Vector3) -> void:
 	health = 100.0
 	armor = 100.0
 	stamina = 100.0
+	elytra.land()
+	_set_elytra_visual()
 	global_position = at
 	velocity = Vector3.ZERO
 	body_root.visible = true

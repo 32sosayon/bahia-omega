@@ -4,8 +4,13 @@ extends Node3D
 ## Handles block edits (persisted), debris physics, explosions and structural collapse.
 
 const VIEW := 4
+const NBT := preload("res://scripts/mcpy_chunk_io.gd")
+var source_save := ""
+var view_radius := 2
+var realm_edits_path := "user://mcpy_realm_edits.json"
+
 const MAX_DEBRIS := 160
-const SAVE_PATH := "user://bahia_save.json"
+
 
 var noise := FastNoiseLite.new()
 var chunks: Dictionary = {}          # Vector2i -> {node, mesh, shape}
@@ -14,8 +19,9 @@ var pending: Dictionary = {}         # Vector2i -> true
 var edits: Dictionary = {}           # Vector2i chunk -> {Vector3i: id}
 var center := Vector2i(99999, 99999)
 var _mutex := Mutex.new()
+var _worker_ids: Array[int] = []
 var _results: Array = []
-var opaque_mat: StandardMaterial3D
+var opaque_mat: ShaderMaterial
 var glow_mat: ShaderMaterial
 var debris: Array = []
 var _debris_mats: Dictionary = {}
@@ -26,9 +32,21 @@ func _ready() -> void:
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	noise.frequency = 0.0055
 	noise.fractal_octaves = 4
-	opaque_mat = StandardMaterial3D.new()
-	opaque_mat.vertex_color_use_as_albedo = true
-	opaque_mat.roughness = 0.95
+	var pixel_shader := Shader.new()
+	pixel_shader.code = """
+shader_type spatial;
+varying vec3 grid;
+void vertex() { grid = (MODEL_MATRIX * vec4(VERTEX,1.0)).xyz; }
+void fragment() {
+	vec3 p = floor(grid * 11.0);
+	float speckle = fract(sin(dot(p, vec3(12.9898,78.233,37.719))) * 43758.5453);
+	float patch = fract(sin(dot(floor(p * 0.24), vec3(9.37,26.84,14.12))) * 17847.123);
+	ALBEDO = COLOR.rgb * (0.81 + speckle * 0.20 + patch * 0.13);
+	ROUGHNESS = 0.96;
+}
+"""
+	opaque_mat = ShaderMaterial.new()
+	opaque_mat.shader = pixel_shader
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
@@ -50,18 +68,18 @@ func update_around(p: Vector3) -> void:
 		center = c
 		for k in chunks.keys():
 			var kk: Vector2i = k
-			if absi(kk.x - c.x) > VIEW + 1 or absi(kk.y - c.y) > VIEW + 1:
+			if absi(kk.x - c.x) > view_radius + 1 or absi(kk.y - c.y) > view_radius + 1:
 				var ch: Dictionary = chunks[kk]
 				(ch["node"] as Node).queue_free()
 				chunks.erase(kk)
 				chunk_data.erase(kk)
 	# queue missing chunks, nearest first, a few in flight at a time
-	var budget := maxi(0, 6 - pending.size())
+	var budget := maxi(0, 2 - pending.size())
 	while budget > 0:
 		var best := Vector2i.ZERO
 		var best_d := 1 << 30
-		for dz in range(-VIEW, VIEW + 1):
-			for dx in range(-VIEW, VIEW + 1):
+		for dz in range(-view_radius, view_radius + 1):
+			for dx in range(-view_radius, view_radius + 1):
 				var k := Vector2i(center.x + dx, center.y + dz)
 				if chunks.has(k) or pending.has(k):
 					continue
@@ -72,7 +90,7 @@ func update_around(p: Vector3) -> void:
 		if best_d >= (1 << 30):
 			return
 		pending[best] = true
-		WorkerThreadPool.add_task(_gen_task.bind(best, _edits_snapshot(best)))
+		_worker_ids.append(WorkerThreadPool.add_task(_gen_task.bind(best, _edits_snapshot(best))))
 		budget -= 1
 
 func _edits_snapshot(k: Vector2i) -> Dictionary:
@@ -84,12 +102,64 @@ func _edits_snapshot(k: Vector2i) -> Dictionary:
 	return out
 
 func _gen_task(k: Vector2i, snap: Dictionary) -> void:
-	var data := WorldGen.generate(k.x, k.y, noise)
+	var data := _generate_with_source(k)
 	_apply_edits(data, k, snap)
-	var m := Mesher.build(data)
+	var m := _mesh_for(data)
 	_mutex.lock()
 	_results.append([k, data, m])
 	_mutex.unlock()
+
+func _generate_with_source(k: Vector2i) -> PackedByteArray:
+	var local := WorldGen.generate(k.x, k.y, noise)
+	if source_save.is_empty():
+		return local
+	var cached := {}
+	for x in range(-1, WorldGen.CS + 1):
+		for z in range(-1, WorldGen.CS + 1):
+			var ck := k + Vector2i(floori(float(x) / 16.0), floori(float(z) / 16.0))
+			if not cached.has(ck):
+				cached[ck] = NBT.read_chunk(source_save, ck)
+			var raw: PackedByteArray = cached[ck]
+			if raw.size() != NBT.SIZE:
+				continue
+			var base := posmod(x, 16) * 2048 + posmod(z, 16) * 128
+			for y in 128:
+				local[WorldGen.idx(x,y,z)] = NBT.from_mcpy(raw[base + y])
+	return local
+
+func export_chunk(k: Vector2i, folder: String) -> Error:
+	var world_data: PackedByteArray = chunk_data.get(k, PackedByteArray())
+	if world_data.is_empty():
+		return ERR_DOES_NOT_EXIST
+	var blocks := PackedByteArray()
+	blocks.resize(NBT.SIZE)
+	for x in 16:
+		for z in 16:
+			for y in 128:
+				blocks[x * 2048 + z * 128 + y] = NBT.to_mcpy(world_data[WorldGen.idx(x,y,z)])
+	return NBT.write_chunk(folder, k, blocks)
+
+func _mesh_for(data: PackedByteArray) -> Dictionary:
+	var normal := data.duplicate()
+	var specials: Array = []
+	for i in normal.size():
+		var id := normal[i]
+		if id <= Blocks.MCPY_OFFSET:
+			continue
+		var shape := Blocks.shape_name(id)
+		if shape in ["cube", "liquid", "glass", "tinted_glass", "leaves"]:
+			continue
+		normal[i] = 0
+		@warning_ignore("integer_division")
+		var y := i / WorldGen.PL
+		@warning_ignore("integer_division")
+		var z := (i % WorldGen.PL) / WorldGen.P - 1
+		var x := i % WorldGen.P - 1
+		if x >= 0 and x < WorldGen.CS and z >= 0 and z < WorldGen.CS:
+			specials.append([Vector3i(x,y,z), id])
+	var m := Mesher.build(normal)
+	m["specials"] = specials
+	return m
 
 func _apply_edits(data: PackedByteArray, k: Vector2i, snap: Dictionary) -> void:
 	for key in snap:
@@ -100,7 +170,19 @@ func _apply_edits(data: PackedByteArray, k: Vector2i, snap: Dictionary) -> void:
 			continue
 		data[WorldGen.idx(lx, p.y, lz)] = int(snap[key])
 
+func _exit_tree() -> void:
+	# A biome task still owns our mutex/results until it finishes.
+	for task in _worker_ids:
+		WorkerThreadPool.wait_for_task_completion(task)
+	_worker_ids.clear()
+	save_edits()
+
 func _process(_dt: float) -> void:
+	for i in range(_worker_ids.size() - 1, -1, -1):
+		var task := _worker_ids[i]
+		if WorkerThreadPool.is_task_completed(task):
+			WorkerThreadPool.wait_for_task_completion(task)
+			_worker_ids.remove_at(i)
 	var batch: Array = []
 	_mutex.lock()
 	for i in mini(3, _results.size()):
@@ -109,7 +191,7 @@ func _process(_dt: float) -> void:
 	for r in batch:
 		var k: Vector2i = r[0]
 		pending.erase(k)
-		if absi(k.x - center.x) > VIEW + 1 or absi(k.y - center.y) > VIEW + 1:
+		if absi(k.x - center.x) > view_radius + 1 or absi(k.y - center.y) > view_radius + 1:
 			continue
 		_install_chunk(k, r[1], r[2])
 
@@ -123,7 +205,9 @@ func _install_chunk(k: Vector2i, data: PackedByteArray, m: Dictionary) -> void:
 	var cs := CollisionShape3D.new()
 	body.add_child(cs)
 	add_child(body)
-	chunks[k] = {"node": body, "mesh": mi, "shape": cs}
+	var decorative := Node3D.new()
+	body.add_child(decorative)
+	chunks[k] = {"node": body, "mesh": mi, "shape": cs, "specials": decorative}
 	chunk_data[k] = data
 	_apply_mesh(k, m)
 
@@ -146,6 +230,16 @@ func _apply_mesh(k: Vector2i, m: Dictionary) -> void:
 		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, g)
 		am.surface_set_material(am.get_surface_count() - 1, glow_mat)
 	(ch["mesh"] as MeshInstance3D).mesh = am
+	var ornaments: Node3D = ch["specials"]
+	for old in ornaments.get_children():
+		ornaments.remove_child(old)
+		old.queue_free()
+	for entry: Array in m.get("specials", []):
+		var tile: Vector3i = entry[0]
+		var item := Blocks.make_buildable(entry[1])
+		item.set_meta("mcpy_tile", Vector3i(k.x * WorldGen.CS, 0, k.y * WorldGen.CS) + tile)
+		item.position = Vector3(tile) + Vector3.ONE * 0.5
+		ornaments.add_child(item)
 	var faces: PackedVector3Array = m["faces"]
 	var cs: CollisionShape3D = ch["shape"]
 	if faces.size() > 0:
@@ -201,7 +295,7 @@ func _remesh(keys: Array) -> void:
 		if seen.has(kk) or not chunks.has(kk):
 			continue
 		seen[kk] = true
-		_apply_mesh(kk, Mesher.build(chunk_data[kk]))
+		_apply_mesh(kk, _mesh_for(chunk_data[kk]))
 
 func set_block(p: Vector3i, id: int) -> void:
 	if not Blocks.valid(id) or p.y < 1 or p.y >= WorldGen.H - 1:
@@ -414,16 +508,20 @@ func save_edits() -> void:
 		for p in edits[k]:
 			var v: Vector3i = p
 			out["%d,%d,%d" % [v.x, v.y, v.z]] = edits[k][p]
-	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify(out))
+	var tmp := realm_edits_path + ".tmp"
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(out))
+	f.close()
+	if DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(realm_edits_path)) == OK:
 		_dirty_save = false
 
 func _load_edits() -> void:
-	if OS.get_cmdline_user_args().has("--fresh") or not FileAccess.file_exists(SAVE_PATH):
+	if OS.get_cmdline_user_args().has("--fresh") or not FileAccess.file_exists(realm_edits_path):
 		return
 	var parser := JSON.new()
-	if parser.parse(FileAccess.get_file_as_string(SAVE_PATH)) != OK:
+	if parser.parse(FileAccess.get_file_as_string(realm_edits_path)) != OK:
 		return
 	var parsed: Variant = parser.data
 	if not (parsed is Dictionary):

@@ -46,10 +46,17 @@ func _run() -> void:
 	var hud: Control = load("res://scripts/gta6_hud.gd").new()
 	hud.game = game
 	game.add_child(hud)
-	_assert(not hud.is_minimal(), "full HUD by default")
+	var switch_rect: Rect2 = hud._interface_button.get_global_rect()
+	_assert(hud.get_viewport_rect().encloses(switch_rect), "the clickable interface switch is inside the viewport")
+
+	_assert(hud.interface_mode() == QualityManager.HudMode.COMPLETE, "full HUD by default")
 	_assert(_press(hud, KEY_F9) and hud.is_minimal(), "F9 immediately switches to minimal HUD")
 	hud._interface_button.pressed.emit()
-	_assert(not hud.is_minimal(), "the visible button switches back to full HUD")
+	_assert(hud.is_voxel() and not hud.is_minimal(), "the visible button switches from minimal to voxel HUD")
+	_assert(_press(hud, KEY_F9) and hud.interface_mode() == QualityManager.HudMode.COMPLETE, "F9 wraps from voxel to complete")
+	hud.set_interface(QualityManager.HudMode.VOXEL, false)
+	_assert(hud.is_voxel() and "Voxel" in hud._interface_button.text, "direct HUD API updates the current button")
+
 	_assert(_press(hud, KEY_F10) and hud._settings.visible and paused, "F10 opens settings and pauses the game")
 	for btn: BaseButton in hud._fps_buttons.get_buttons():
 		if btn.get_meta("fps") == 24:
@@ -61,10 +68,17 @@ func _run() -> void:
 	hud._window_button.pressed.emit()
 	_assert(quality.fullscreen and Engine.max_fps == 24 and is_equal_approx(root.scaling_3d_scale, 1.0), "window mode does not change render scale or FPS")
 	_assert(_press(hud, KEY_ESCAPE) and not hud._settings.visible and not paused, "Escape closes settings and restores the previous pause state")
-	quality.set_hud_minimal(true)
+	quality.set_hud_mode(QualityManager.HudMode.VOXEL)
 	var loaded := QualityManager.new()
 	game.add_child(loaded)
-	_assert(loaded.hud_minimal and loaded.fullscreen and loaded.fps_limit == 24 and is_equal_approx(loaded.render_scale, 1.0), "FPS, render scale, window mode and HUD mode persist")
+	_assert(loaded.hud_mode == QualityManager.HudMode.VOXEL and loaded.fullscreen and loaded.fps_limit == 24 and is_equal_approx(loaded.render_scale, 1.0), "FPS, render scale, window mode and HUD mode persist")
+	var legacy := ConfigFile.new()
+	legacy.set_value("hud", "minimal", true)
+	legacy.save(QualityManager.CFG_PATH)
+	var old := QualityManager.new()
+	game.add_child(old)
+	_assert(old.hud_mode == QualityManager.HudMode.MINIMAL, "old boolean HUD settings migrate to minimal mode")
+
 	game.queue_free()
 	print("HUD_GRAPHICS_OK=", _failed == 0)
 	quit(_failed)

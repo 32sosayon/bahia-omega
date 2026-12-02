@@ -2,6 +2,8 @@ class_name QualityManager
 extends Node
 ## Perfil de efectos, escala fija y límite de FPS independientes.
 enum Tier { BAJO, MEDIO, ALTO, CINE }
+enum HudMode { COMPLETE, MINIMAL, VOXEL }
+const HUD_NAMES := ["Completo", "Mínimo", "Voxel"]
 const NAMES := ["BAJO", "MEDIO", "ALTO", "CINE"]
 const CFG_PATH := "user://quality.cfg"
 const FPS_OPTIONS := [24, 30, 40, 60, 0]
@@ -20,7 +22,11 @@ var glow_ok: bool = true                # el juego consulta esto antes de activa
 var cur_scale: float = 1.0
 var fps_limit: int = 24
 var render_scale: float = 1.0
-var hud_minimal: bool = false
+var hud_mode: int = HudMode.COMPLETE
+# Legacy helper used by old scenes/tests; it is a view over the new setting.
+var hud_minimal: bool:
+	get:
+		return hud_mode == HudMode.MINIMAL
 var fullscreen: bool = false
 var cur_cull_dist: float = 132.0
 var cur_draw_calls: int = 0
@@ -70,7 +76,9 @@ func _load_cfg() -> void:
 		fps_limit = 24
 	var scale_idx := _scale_index(float(cf.get_value("video", "render_scale", 1.0)))
 	render_scale = SCALE_OPTIONS[scale_idx] if scale_idx >= 0 else 1.0
-	hud_minimal = bool(cf.get_value("hud", "minimal", false))
+	var fallback := HudMode.MINIMAL if bool(cf.get_value("hud", "minimal", false)) else HudMode.COMPLETE
+	var value := int(cf.get_value("hud", "mode", fallback))
+	hud_mode = value if value >= 0 and value < HUD_NAMES.size() else fallback
 	fullscreen = bool(cf.get_value("video", "fullscreen", false))
 	_bench_done = not auto_mode
 
@@ -81,6 +89,7 @@ func _save_cfg() -> void:
 	cf.set_value("video", "fps_limit", fps_limit)
 	cf.set_value("video", "render_scale", render_scale)
 	cf.set_value("hud", "minimal", hud_minimal)
+	cf.set_value("hud", "mode", hud_mode)
 	cf.set_value("video", "fullscreen", fullscreen)
 	cf.save(CFG_PATH)
 
@@ -142,9 +151,14 @@ func set_fullscreen(on: bool) -> void:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if on else DisplayServer.WINDOW_MODE_WINDOWED)
 	_save_cfg()
 
-func set_hud_minimal(on: bool) -> void:
-	hud_minimal = on
+func set_hud_mode(mode: int) -> void:
+	if mode < 0 or mode >= HUD_NAMES.size():
+		return
+	hud_mode = mode
 	_save_cfg()
+
+func set_hud_minimal(on: bool) -> void:
+	set_hud_mode(HudMode.MINIMAL if on else HudMode.COMPLETE)
 
 func toggle_cine() -> String:
 	# Compatibility with previous call sites: no blur or resolution change.
@@ -209,7 +223,8 @@ func _process(delta: float) -> void:
 		var pl = game.get("player")
 		var world_ref = game.get("world")
 		if pl != null and pl.get("cam") != null and world_ref != null and world_ref.has_method("cull_for_camera"):
-			var cam: Camera3D = pl.cam
+			var active_cam := get_viewport().get_camera_3d()
+			var cam: Camera3D = active_cam if is_instance_valid(active_cam) else pl.cam
 			world_ref.cull_for_camera(cam.global_position, -cam.global_transform.basis.z, cur_cull_dist)
 			cam.far = clampf(cur_cull_dist + 85.0, 165.0, 320.0)
 	# muestreo de fps cada 0.5 s (con los delta reales, independiente del vsync)

@@ -13,3 +13,23 @@ tmp=$(mktemp -d)
 XDG_DATA_HOME="$tmp" godot --headless --editor --path . --import
 XDG_DATA_HOME="$tmp" godot --headless --path . --script tools/test_voxel_catalog.gd
 ```
+
+## Mundo MCPY integrado
+
+**F6** cambia de San Andreas al mundo MCPY sin reiniciar la ciudad; la ciudad
+queda pausada, y al salir recuperas tu posición. Permite caminar, saltar, minar
+y colocar los 84 bloques del catálogo. Los cambios se guardan aparte de la
+ciudad. En un clon de este código, ejecuta `python3 tools/install_mcpy_example.py`
+para instalar la muestra original de 64 sectores de MCPY. Sin muestra se genera
+un mundo voxel de Bahía. Si tienes una partida de MCPY, usa
+`godot --path . -- --mcpy-save=/ruta/a/save`; se abre en modo lectura y las
+ediciones de Bahía se almacenan aparte. **F7** exporta el sector donde estás
+a `mcpy_export/` en los datos de usuario de Godot, con el formato
+NBT/Gzip `Level.Blocks` de MCPY (16×128×16, nombres base36). Solo se exportan
+bloques; no estados de redstone, inventarios, ni entidades. El código adaptado
+de particionado y persistencia se atribuye a [MCPY Save](https://github.com/obiwac/python-minecraft-clone/blob/d482ff660326fc9050d86cad5443f83f415eb3db/community/src/save.py).
+
+**F9** alterna HUD completo, mínimo y voxel en San Andreas. **N** abre las
+élitras al descender y **Mayús+Espacio** usa un cohete (tres por vuelo).
+El avión arcade propio aparece al viajar al aeropuerto con **M → 5**.
+Acércate con **E**; W/S acelera o frena, A/D gira, Espacio/Ctrl cambia altura.

@@ -50,3 +50,7 @@ En Linux, el proyecto también detecta automáticamente los archivos del mapa or
 - Bug: `SAMap._process` fallaba al leer un trozo ya descargado ("previously freed instance").
 - Herramientas de prueba en `tools/`: `car_test.gd` (mide aceleracion/frenada/giro/choque), `char_shot.gd` (captura del personaje), `clouds_test.gd`.
 - Interiores: [T] junto a una tienda 24/7, el banco o Ammu-Nation para entrar. Dentro: estantes, mostrador y dependiente que te mira y se asusta; mantener [R] cerca del mostrador = atraco (mas rapido que fuera); [B] compra/vende; [T] cerca de la puerta azul = salir. Codigo: `scripts/interiors.gd`.
+
+## Mundo MCPY y vuelo
+
+**F6** cambia entre San Andreas y el mundo MCPY; **F9** incluye HUD voxel en San Andreas. **N** activa élitras al descender y **Mayús+Espacio** usa un cohete. Viaja con **M → 5** al avión original de Bahía Omega. Consulta [los detalles del mundo MCPY](docs/MCPY.md).

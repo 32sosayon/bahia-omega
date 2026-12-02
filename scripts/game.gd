@@ -12,6 +12,8 @@ const GTA6HudScript := preload("res://scripts/gta6_hud.gd")
 const PhysicsModScript := preload("res://scripts/physics_mod.gd")
 const SARemasterScript := preload("res://scripts/sa_remaster.gd")
 const LifeScript := preload("res://scripts/life_systems.gd")
+const BAHIAAircraftScript := preload("res://scripts/kit/bahia_aircraft.gd")
+const MCPYRealmScript := preload("res://scripts/mcpy_realm.gd")
 const CityExtrasScript := preload("res://scripts/city_extras.gd")
 
 const DAY_LENGTH := 420.0
@@ -116,6 +118,8 @@ var crosshair_mob: Mob = null
 var event_blip_pos := Vector3.ZERO
 var event_blip_ttl: float = 0.0
 
+var aircraft: Node3D
+var mcpy_realm: CanvasLayer
 var city_extras: Node3D
 var show_map_menu: bool = false
 var show_help_menu: bool = false
@@ -228,6 +232,12 @@ func _ready() -> void:
 	city_extras = CityExtrasScript.new()
 	add_child(city_extras)
 	city_extras.setup(self)
+	mcpy_realm = MCPYRealmScript.new()
+	add_child(mcpy_realm)
+	mcpy_realm.setup(self)
+	aircraft = BAHIAAircraftScript.new()
+	add_child(aircraft)
+	aircraft.setup(self)
 	toast("🌴 GTA: Vice City x Leonida IA | [WASD] Mover | [E] Auto | [G/H] Hablar | [M] Mapa | [F8] Cambiar Look | [U] Spawn Auto")
 
 # ---------------------------------------------------------------- environment & GTA 6 look
@@ -394,6 +404,9 @@ func handle_menu_input(ev: InputEvent) -> bool:
 		return true
 	if hud != null and hud.has_method("handle_interface_input") and hud.handle_interface_input(ev):
 		return true
+	if aircraft != null and aircraft.handle_input(ev):
+		get_viewport().set_input_as_handled()
+		return true
 	match ev.physical_keycode:
 		KEY_F1:
 			show_help_menu = not show_help_menu
@@ -446,6 +459,11 @@ func _teleport_to_landmark(idx: int) -> void:
 	# The legacy downtown anchor sits inside a building. Use its measured street.
 	if idx == 1 and world.is_sa:
 		dst = CityExtrasScript.SITES[1]["pos"]
+	elif idx == 4 and world.is_sa:
+		dst = BAHIAAircraftScript.ENTRANCE
+	if aircraft != null and aircraft.is_piloting():
+		toast("Aterriza antes de usar el viaje rápido.")
+		return
 	if not _started or _teleport_pending:
 		return
 	if player.car != null:
@@ -528,7 +546,7 @@ func _process(delta: float) -> void:
 				remaster.set_night_lights(is_night_or_dusk())
 			_spawn_initial_grove()
 
-	if _started:
+	if _started and (aircraft == null or not aircraft.is_piloting()):
 		_street_event(delta)
 		_spawn_t -= delta
 		if _spawn_t <= 0.0:
@@ -547,7 +565,7 @@ func _process(delta: float) -> void:
 			player.respawn(Vector3(_spawn_point.x, maxf(gy_r, 0.0) + 0.3, _spawn_point.z))
 			heat = 0.0
 
-	if _started and not _teleport_pending and player.car == null and not player.dead:
+	if _started and not _teleport_pending and player.car == null and not player.dead and (aircraft == null or not aircraft.is_piloting()):
 		_checkpoint_clock -= delta
 		if _checkpoint_clock <= 0.0:
 			_checkpoint_clock = 0.5
@@ -653,8 +671,8 @@ func _spawn_initial_grove() -> void:
 ## Densidad de poblacion segun el nivel de calidad (QualityManager).
 func set_density(dens: float, _prop_dist: float) -> void:
 	MAX_TRAFFIC = maxi(1, int(round(4.0 * dens)))
-	MAX_CIVIL = maxi(1, int(round(5.0 * dens)))
-	MAX_GROVE = maxi(0, int(round(2.0 * dens)))
+	MAX_CIVIL = maxi(2, int(round(8.0 * dens)))
+	MAX_GROVE = maxi(0, int(round(3.0 * dens)))
 	MAX_DOGS = 1 if dens >= 0.8 else 0
 
 func _maintain_population() -> void:
