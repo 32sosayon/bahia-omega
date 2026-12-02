@@ -15,30 +15,17 @@ const AXES := [
 	[Vector3i(0, 0, 1), Vector3i(1, 0, 0), Vector3i(0, 1, 0)],   # -Z
 ]
 
-static var _wind: Array = []   # per direction: index order giving Godot-correct (clockwise) winding
-
-static func _ensure_wind() -> void:
-	if not _wind.is_empty():
-		return
-	for d in 6:
-		var a: Array = AXES[d]
-		var du := Vector3(a[1])
-		var dv := Vector3(a[2])
-		var n := Vector3(DIRS[d])
-		# quad corners: 0=(0,0) 1=(1,0) 2=(1,1) 3=(0,1)
-		var cr := du.cross(dv)
-		# Godot front faces are clockwise seen from outside => triangle cross must point inward (-n).
-		if cr.dot(n) < 0.0:
-			_wind.append([0, 1, 2, 0, 2, 3])
-		else:
-			_wind.append([0, 3, 2, 0, 2, 1])
+## Immutable clockwise winding. Worker threads can call build() simultaneously.
+const CW := [0, 1, 2, 0, 2, 3]
+const REVERSED := [0, 3, 2, 0, 2, 1]
+const WIND := [CW, REVERSED, CW, REVERSED, REVERSED, CW]
 
 ## Emits one quad. `base` is the min corner of the face in block space.
 static func _quad(v: PackedVector3Array, nrm: PackedVector3Array, col: PackedColorArray,
 		faces: PackedVector3Array, d: int, base: Vector3, du: Vector3, dv: Vector3, c: Color) -> void:
 	var p := [base, base + du, base + du + dv, base + dv]
 	var n := Vector3(DIRS[d])
-	for k in _wind[d]:
+	for k in WIND[d]:
 		var pt: Vector3 = p[k]
 		v.append(pt)
 		nrm.append(n)
@@ -46,7 +33,6 @@ static func _quad(v: PackedVector3Array, nrm: PackedVector3Array, col: PackedCol
 		faces.append(pt)
 
 static func build(data: PackedByteArray) -> Dictionary:
-	_ensure_wind()
 	var ov := PackedVector3Array()
 	var on := PackedVector3Array()
 	var oc := PackedColorArray()
@@ -131,7 +117,6 @@ static func _axis_index(a: Vector3i) -> int:
 
 ## Mesh for a free-floating set of blocks (collapsing structures). keys: Vector3i -> block id
 static func build_island(blocks: Dictionary, origin: Vector3i) -> Dictionary:
-	_ensure_wind()
 	var v := PackedVector3Array()
 	var nn := PackedVector3Array()
 	var cc := PackedColorArray()

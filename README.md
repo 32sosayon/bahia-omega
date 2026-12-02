@@ -6,7 +6,39 @@ mascotas, portales DMT, arena de choques, ciclo dia/noche y 9 capitulos de lore.
 Teclas: WASD mover | E coche | B tienda | R atracar (mantener) | Q minar (mantener) | Z pescar |
 I inventario/crafteo | J diario | P mascota | F6 viaje DMT | F2 arena de choques | M mapa | F1 ayuda.
 
-Los datos del mapa (`gamedata/`, ~450 MB) no estan en el repo. Ver Releases para el APK con datos.
+## Jugar en una descarga limpia
+
+Abre `project.godot` con Godot 4.7 y pulsa **F5**. En Windows también puedes usar `JUGAR_GTA_SA_GTA6.bat`; en Linux, `sh jugar.sh`. Si tu binario no está en el PATH, configura la variable `GODOT` con su ruta.
+
+Sin recursos externos, el juego arranca en **Costa Violeta**: el mapa incluido genera calles, 24 edificios, palmeras y farolas. Los autos y personajes utilizan sus versiones procedurales. No descarga nada. Las capturas históricas de este repositorio corresponden a otras configuraciones.
+
+Para el modo de mapa completo, aporta tus recursos preparados en `gamedata/`, o señala su carpeta con `BAHIA_GAMEDATA`. Se esperan `sa/world_meta.json`, `sa/world_chunks/`, y, según la versión instalada, `sa_paths.json` y `gta/`. Los cinco `data_chunk_*.bin` no están referenciados por el juego y no sustituyen a esos recursos. No son necesarios para jugar Costa Violeta.
+
+Prueba local:
+```sh
+godot --headless --path . --import
+godot --headless --path . -- --selftest
+```
+El informe de la prueba indica el modo utilizado y se escribe en la carpeta de datos de usuario de Godot. Un código de salida distinto de cero significa que no pasó.
+
+## Actualización: interfaz y ciudad
+
+- **F9 / botón HUD:** alterna entre vista completa y mínima; los avisos de interacción siguen disponibles. **F10:** ajustes de video. **F11:** alterna el límite de FPS (24, 30, 40, 60 o sin límite). La resolución interna es independiente: empieza en 100%. Un límite no garantiza ese rendimiento si el equipo no puede sostenerlo.
+- **F5:** inicia la ruta **Postales de Los Santos**. Acércate a los tres puntos y pulsa **O** en cada uno. Puedes usar el viaje rápido de **M**. Las capturas quedan en la carpeta local de datos de Godot, en `postales/`.
+- **L**, dentro de un auto: boletín de Radio Bahía con avisos locales de clima y patrullas.
+- El viaje rápido busca suelo cercano al punto previsto y evita colocar al jugador muy por encima de la calle. Si faltan datos, busca un punto conocido.
+- Las animaciones ajustan los pasos a la velocidad y apoyan el pie durante la zancada; se probaron tres esqueletos originales.
+
+Postales y boletines son adaptaciones originales para Bahía Omega, inspiradas en [los lugares de Leonida](https://www.rockstargames.com/VI/only-in-leonida), [las postales oficiales](https://www.rockstargames.com/VI/downloads/artwork-wallpapers) y [la radio de GTA VI](https://www.rockstargames.com/newswire/article/o3982oa93a23k4/the-music-of-grand-theft-auto-vi-in-game-radio-stations). No incluyen el mapa, código, personajes ni música de GTA VI.
+
+## Actualización: noche, NPC y construcción
+
+- **F8:** cambia entre los looks; el preset **Noche natural** y el ciclo de 24 h usan luz ambiental más neutra y farolas cálidas. Se retiraron los adornos de neón añadidos a Grove Street.
+- **NPC:** diálogos y subtítulos chilenos. Prioriza voz del sistema `es-CL`, después otras voces de español latinoamericano; no usa inglés como reemplazo.
+- **Construcción:** selecciona el slot **9**, abre el catálogo con **Tab**, coloca con clic derecho y retira con clic izquierdo. RePág/AvPág o corchetes cambian el bloque. Conserva los bloques preexistentes. El catálogo de MCPY se porta como piezas de construcción; no añade redstone, automatización, mods de Python ni inventario del juego oficial.
+- **Jefes:** **F4** invoca al dragón; **F12** invoca al Espectro, una criatura original inspirada en el Wither. Se invoca un jefe a la vez. Ambos reciben y causan daño dentro del juego.
+
+En Linux, el proyecto también detecta automáticamente los archivos del mapa original ya instalados en la carpeta de datos de Godot para Bahía Omega. Este código fuente no vuelve a distribuir el mapa comercial.
 
 ## v1.5 (arreglos y vida)
 - Coches: frenada real (25 m/s a 0 en ~2,7 s / 33 m; antes 8,5 s / 109 m), aceleracion repartida entre las ruedas motrices
