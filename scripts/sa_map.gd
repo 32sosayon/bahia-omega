@@ -13,6 +13,18 @@ const CELL_SIZE := 100.0
 const EDGE_KEEP_MARGIN := 30.0
 const DISTANCE_HYSTERESIS := 16.0
 const MAX_SURFACES_PER_BATCH := 180
+const OVERLAP_PREFETCH := 60.0
+# v1.4 map: six sectors intersect triangles whose placements are owned by
+# non-adjacent sectors. Derived from the original model X/Z triangle bounds.
+# Queue only these additional owners, rather than loading a permanent 5×5.
+const SA_ORIGINAL_CROSS_BORDER := {
+	"-21_-3": ["-21_-5"],
+	"-20_-5": ["-18_-5"],
+	"-19_-5": ["-21_-5"],
+	"-17_-3": ["-16_-1"],
+	"-16_-3": ["-16_-1"],
+	"-16_0": ["-17_-2"],
+}
 
 ## Geometria acumulada por material. Es un objeto (no un Dictionary) porque en Godot 4.7
 ## los PackedArray guardados en un Dictionary se copian al leerlos y los append_array se pierden.
@@ -39,6 +51,8 @@ var glow_mat := ShaderMaterial.new()
 var _last_key: String = ""
 var _stream_focus: Vector3 = Vector3.ZERO
 var _pending_cells: Dictionary = {}
+var _cross_border: Dictionary = {}
+var _cross_border_loaded: Array = []
 var _render_dirty := true
 var _chunk_queue: Array = []       # chunks waiting to build cells incrementally
 var _debris: Array = []
@@ -79,6 +93,9 @@ func _ready() -> void:
 			for k in ids:
 				available[str(k)] = true
 			if available.has("0_0") and FileAccess.file_exists(DATA_DIR.path_join("world_chunks/c_0_0.json")):
+				var origin: Variant = meta.get("origin", [])
+				if int(meta.get("totalPlacements", 0)) == 25580 and ids.size() == 781 and is_equal_approx(chunk_size, 200.0) and origin == [2494.0, -1675.0, 13.3]:
+					_cross_border = SA_ORIGINAL_CROSS_BORDER
 				return
 	available.clear()
 	is_sa = false
@@ -105,12 +122,22 @@ func update_around(p: Vector3) -> void:
 	for dx in range(-RADIUS, RADIUS + 1):
 		for dz in range(-RADIUS, RADIUS + 1):
 			want["%d_%d" % [cx + dx, cz + dz]] = true
+	var expanded: Array = []
+	for region in _cross_border:
+		if _distance_to_chunk_edge(region, p) > OVERLAP_PREFETCH:
+			continue
+		for owner in _cross_border[region]:
+			if available.has(owner) and not expanded.has(owner):
+				expanded.append(owner)
+				want[owner] = true
+	var coverage_changed := expanded != _cross_border_loaded
+	_cross_border_loaded = expanded
 	for k in loaded.keys():
 		if not want.has(k) and _distance_to_chunk_edge(k, p) > chunk_size + EDGE_KEEP_MARGIN:
 			_unload_chunk(k)
 	# A short retention margin outside the demanded nine chunks prevents rebuilding
 	# road geometry and its collision every time a player crosses the same boundary.
-	if zone_changed:
+	if zone_changed or coverage_changed:
 		var keys := want.keys()
 		keys.sort_custom(func(a, b): return _dist2(a, cx, cz) < _dist2(b, cx, cz))
 		for k in keys:
@@ -171,9 +198,11 @@ func _queue_chunk(key: String) -> void:
 
 	# Group placements into 100m x 100m spatial cells for ultra-fast culling & draw-call batching
 	var by_cell: Dictionary = {}
+	var unique_rows := {}
 	for e in rows:
-		if not (e is Array) or e.size() < 9:
+		if not (e is Array) or e.size() < 9 or unique_rows.has(e):
 			continue
+		unique_rows[e] = true
 		var px: float = float(e[2])
 		var pz: float = float(e[4])
 		var gx: int = int(floor(px / CELL_SIZE))
@@ -417,11 +446,15 @@ func get_render_stats() -> Dictionary:
 
 func is_ready_at(p: Vector3) -> bool:
 	var key := "%d_%d" % [int(floor(p.x / chunk_size)), int(floor(p.z / chunk_size))]
+	for owner in _cross_border.get(key, []):
+		if available.has(owner) and not _sector_ready(owner):
+			return false
 	if not available.has(key):
 		return true
-	if not loaded.has(key):
-		return false
-	return int(_pending_cells.get(key, 0)) == 0
+	return _sector_ready(key)
+
+func _sector_ready(key: String) -> bool:
+	return loaded.has(key) and int(_pending_cells.get(key, 0)) == 0
 
 func loaded_count() -> int:
 	return loaded.size()

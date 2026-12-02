@@ -1,10 +1,11 @@
 class_name BossDragon
 extends AnimatableBody3D
-## Dragon invocable (F4 / menu DRAGON): vuela en circulos sobre el jugador, lanza bolas de fuego que
-## EXPLOTAN (destruyen bloques/escombros via world.explode), tiran a los NPC y danan coches.
-## Modelo 100% original (cajas). Dura DURATION s y paga premio.
+## Encuentro original: órbita, aviso, embestida, aterrizaje vulnerable y despegue.
+## El Espectro conserva su bombardeo en vuelo. Ambos desaparecen al vencer o terminar.
+## Modelo de cajas original; la referencia Bedrock solo inspira los estados de vuelo y suelo.
 
-const DURATION := 45.0
+const DragonCycle := preload("res://scripts/kit/dragon_cycle.gd")
+const DURATION := 60.0
 const FIRE_EVERY := 2.2
 const BLAST_R := 8.0
 
@@ -19,6 +20,13 @@ var impacts := 0
 var health := 320.0
 var wither := false
 var _damage_scale := 1.0
+var flight := DragonCycle.new()
+var dives := 0
+var _locked_target := Vector3.ZERO
+var _flight_start := Vector3.ZERO
+var _perch_point := Vector3.ZERO
+var _dive_struck := false
+var _warning_ring: MeshInstance3D
 
 func _range() -> float:
 	return 6.5 if wither else BLAST_R
@@ -46,6 +54,7 @@ func setup(g: Node, spectral := false) -> void:
 		_build_wither()
 	else:
 		_build_dragon()
+		_make_warning_ring()
 	global_position = _target_pos() + Vector3(20, 14, 0)
 	game.toast("%s: derrótalo o resiste %d s" % [_title(), int(_duration())])
 
@@ -84,6 +93,75 @@ func _build_dragon() -> void:
 		_box(Vector3(7, 0.3, 4), Vector3(side * 3.5, 0, 0), skin, wing)
 		wings.append(wing)
 
+func _make_warning_ring() -> void:
+	_warning_ring = MeshInstance3D.new()
+	var ring := TorusMesh.new()
+	ring.inner_radius = 3.45
+	ring.outer_radius = 3.58
+	ring.rings = 24
+	ring.ring_segments = 8
+	_warning_ring.mesh = ring
+	var mark := StandardMaterial3D.new()
+	mark.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mark.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mark.albedo_color = Color(0.67, 0.44, 0.14, 0.73)
+	_warning_ring.material_override = mark
+	add_child(_warning_ring)
+	_warning_ring.top_level = true
+	_warning_ring.hide()
+
+func _ground_spot(point: Vector3) -> Vector3:
+	var floor: float = game._ground_at(point.x, point.z)
+	return Vector3(point.x, floor if floor > -90.0 else point.y, point.z)
+
+func _begin_dragon_phase(c: Vector3) -> void:
+	_flight_start = global_position
+	match flight.phase:
+		DragonCycle.Phase.WARNING:
+			_locked_target = _ground_spot(c)
+			_dive_struck = false
+			if is_instance_valid(_warning_ring):
+				_warning_ring.global_position = _locked_target + Vector3.UP * 0.16
+				_warning_ring.show()
+			game.toast("El Dragón se prepara para embestir. Sal del círculo.")
+		DragonCycle.Phase.DIVE:
+			dives += 1
+		DragonCycle.Phase.PERCHED:
+			if is_instance_valid(_warning_ring):
+				_warning_ring.hide()
+			var flank := Vector3(_flight_start.x - _locked_target.x, 0.0, _flight_start.z - _locked_target.z)
+			if flank.is_zero_approx():
+				flank = Vector3.RIGHT
+			_perch_point = _ground_spot(_locked_target + flank.normalized() * 8.0) + Vector3.UP * 2.85
+			game.toast("El Dragón está posado. ¡Ahora es más vulnerable!")
+		DragonCycle.Phase.TAKEOFF:
+			game.toast("El Dragón vuelve al aire.")
+
+func _dragon_step(dt: float, c: Vector3, orbit_goal: Vector3) -> void:
+	if flight.advance(dt):
+		_begin_dragon_phase(c)
+	var q := flight.progress()
+	match flight.phase:
+		DragonCycle.Phase.ORBIT:
+			global_position = global_position.lerp(orbit_goal, 1.0 - exp(-1.5 * dt))
+		DragonCycle.Phase.WARNING:
+			# Build height while the destination is visible; never track the dodge.
+			global_position = _flight_start + Vector3.UP * (2.2 * smoothstep(0.0, 1.0, q))
+		DragonCycle.Phase.DIVE:
+			var dest := _locked_target + Vector3.UP * 2.4
+			global_position = _flight_start.lerp(dest, smoothstep(0.0, 1.0, q))
+			if q >= 0.68 and not _dive_struck:
+				_dive_struck = true
+				var offset := _target_pos() - _locked_target
+				if Vector2(offset.x, offset.z).length() < 3.6 and absf(offset.y) < 3.4:
+					game.player.damage(30.0 * _damage_scale, _locked_target.direction_to(_target_pos()))
+				if is_instance_valid(game.life):
+					game.life._burst(_locked_target + Vector3.UP * 0.4, Color("#bb8b58"), 14, 4.0, 0.5)
+		DragonCycle.Phase.PERCHED:
+			global_position = _flight_start.lerp(_perch_point, smoothstep(0.0, 0.26, q))
+		DragonCycle.Phase.TAKEOFF:
+			global_position = _flight_start.lerp(orbit_goal, smoothstep(0.0, 1.0, q))
+
 func _target_pos() -> Vector3:
 	var p: Player = game.player
 	return p.car.global_position if p.car != null else p.global_position
@@ -120,18 +198,25 @@ func _process(dt: float) -> void:
 	var orbit := 20.0 if wither else 26.0
 	var altitude := 9.0 if wither else 16.0
 	var goal := c + Vector3(cos(ang) * orbit, altitude + sin(t * 0.9) * 2.5, sin(ang) * orbit)
-	global_position = global_position.lerp(goal, 1.0 - exp(-1.5 * dt))
-	var aim := Vector3(c.x, global_position.y, c.z)
+	if wither:
+		global_position = global_position.lerp(goal, 1.0 - exp(-1.5 * dt))
+	else:
+		_dragon_step(dt, c, goal)
+	var point := _locked_target if not wither and flight.phase in [DragonCycle.Phase.WARNING, DragonCycle.Phase.DIVE] else c
+	var aim := Vector3(point.x, global_position.y, point.z)
 	if aim.distance_squared_to(global_position) > 0.01:
 		look_at(aim, Vector3.UP)
 	for i in wings.size():
 		if wither:
 			wings[i].rotation.y = sin(t * 2.1 + i) * 0.16
 		else:
-			wings[i].rotation.z = sin(t * 5.0) * 0.50 * (1.0 if i == 0 else -1.0)
-	fire_cd -= dt
+			var amplitude := 0.09 if flight.phase == DragonCycle.Phase.PERCHED else (0.18 if flight.phase == DragonCycle.Phase.DIVE else 0.50)
+			wings[i].rotation.z = sin(t * 5.0) * amplitude * (1.0 if i == 0 else -1.0)
+	var can_shoot := wither or flight.phase == DragonCycle.Phase.ORBIT
+	if can_shoot:
+		fire_cd -= dt
 	# Reserve the end of the encounter for already-in-flight shots.
-	if fire_cd <= 0.0 and t < _duration() - 3.0:
+	if can_shoot and fire_cd <= 0.0 and t < _duration() - 3.0:
 		fire_cd = 1.55 if wither else FIRE_EVERY
 		_shoot(c)
 	_update_balls(dt)
@@ -216,7 +301,7 @@ func _explode(p: Vector3) -> void:
 func damage(amount: float, _dir: Vector3 = Vector3.ZERO) -> void:
 	if done or amount <= 0.0:
 		return
-	health = maxf(0.0, health - amount)
+	health = maxf(0.0, health - amount * (1.0 if wither else flight.damage_multiplier()))
 	if health <= 0.0:
 		_finish(true, true)
 
@@ -224,6 +309,8 @@ func _finish(reward := true, defeated := false) -> void:
 	if done:
 		return
 	done = true
+	if is_instance_valid(_warning_ring):
+		_warning_ring.hide()
 	if reward and is_instance_valid(game) and is_instance_valid(game.player) and not game.player.dead:
 		var prize := 650 if wither else 800
 		game.cash += prize

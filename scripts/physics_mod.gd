@@ -11,24 +11,22 @@ var shake_trauma: float = 0.0
 var _active_fx: int = 0
 const MAX_FX := 14
 
+# Camera feedback changes lens only, never the aim ray or player input.
 func _process(delta: float) -> void:
-	if shake_trauma > 0.0:
-		shake_trauma = maxf(0.0, shake_trauma - delta * 1.85)
+	shake_trauma = move_toward(shake_trauma, 0.0, delta * 1.7)
 
 func add_shake(amount: float) -> void:
-	shake_trauma = clampf(shake_trauma + amount, 0.0, 1.0)
+	shake_trauma = maxf(shake_trauma, clampf(amount, 0.0, 1.0))
 
-func camera_shake_offset() -> Vector3:
-	if shake_trauma <= 0.005:
-		return Vector3.ZERO
-	var s: float = shake_trauma * shake_trauma * 0.34
-	return Vector3(randf_range(-s, s), randf_range(-s, s), 0.0)
+func camera_lens_pulse() -> float:
+	var strength := smoothstep(0.0, 1.0, shake_trauma)
+	return -1.6 * strength
 
 func spawn_explosion_fx(pos: Vector3, radius: float = 4.5) -> void:
 	var pl: Node3D = game.get("player") if game != null else null
 	if pl != null:
 		var d: float = pl.global_position.distance_to(pos)
-		add_shake(clampf(1.0 - d / 55.0, 0.0, 1.0) * 0.95)
+		add_shake(clampf(1.0 - d / 25.0, 0.0, 1.0) * 0.82)
 	if _active_fx >= MAX_FX:
 		return
 	_active_fx += 1
@@ -45,18 +43,19 @@ func spawn_explosion_fx(pos: Vector3, radius: float = 4.5) -> void:
 	mat.albedo_color = Color(1.0, 0.52, 0.10, 0.85)
 	mat.emission_enabled = true
 	mat.emission = Color(1.0, 0.45, 0.06)
-	mat.emission_energy_multiplier = 4.2
+	mat.emission_energy_multiplier = 1.5
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	sm.material = mat
 	sphere.mesh = sm
+	sphere.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(sphere)
 
 	# Brief bright explosion flash
 	var fl := OmniLight3D.new()
 	fl.light_color = Color(1.0, 0.62, 0.22)
-	fl.light_energy = 7.5
-	fl.omni_range = radius * 5.0
+	fl.light_energy = 2.3
+	fl.omni_range = radius * 2.7
 	fl.shadow_enabled = false
 	root.add_child(fl)
 
@@ -100,7 +99,7 @@ func spawn_impact_sparks(pos: Vector3, col: Color = Color(1.0, 0.78, 0.28)) -> v
 	cp.direction = Vector3.UP
 	cp.spread = 75.0
 	cp.initial_velocity_min = 3.0
-	cp.initial_velocity_max = 7.5
+	cp.initial_velocity_max = 2.3
 	cp.gravity = Vector3(0, -16.0, 0)
 	var bm := BoxMesh.new()
 	bm.size = Vector3(0.08, 0.08, 0.08)
@@ -129,7 +128,7 @@ func spawn_water_geyser(pos: Vector3) -> void:
 	cp.lifetime = 1.15
 	cp.direction = Vector3.UP
 	cp.spread = 14.0
-	cp.initial_velocity_min = 7.5
+	cp.initial_velocity_min = 2.3
 	cp.initial_velocity_max = 11.0
 	cp.gravity = Vector3(0, -15.0, 0)
 	var sm := SphereMesh.new()
@@ -226,11 +225,12 @@ func damage_barrel(rb: RigidBody3D, dmg: float) -> void:
 		rb.set_meta("explosive_barrel", false)
 		var pos := rb.global_position
 		rb.queue_free()
-		spawn_explosion_fx(pos, 5.2)
 		if game != null and game.get("world") != null:
 			game.world.explode(pos, 5.2, 24.0)
 		if game != null and game.has_method("on_explosion"):
 			game.on_explosion(pos, 5.2)
+		else:
+			spawn_explosion_fx(pos, 5.2)
 
 func spawn_physics_prop(parent: Node, pos: Vector3, kind: String) -> RigidBody3D:
 	var rb := RigidBody3D.new()

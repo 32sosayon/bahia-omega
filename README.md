@@ -64,3 +64,7 @@ tres cohetes. Inclina el mouse para dirigir el planeo y usa **Mayús+Espacio**
 para gastar otro cohete; aterrizar los repone. El personaje normal conserva el
 despliegue de élitras al descender. **F9** controla el HUD independientemente
 y **F6** sigue abriendo el mundo de bloques.
+
+### Supervivencia voxel (Linux)
+
+Consulta [controles, recetas, criaturas y pruebas](docs/SURVIVAL.md).

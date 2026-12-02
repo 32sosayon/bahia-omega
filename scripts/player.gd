@@ -31,6 +31,9 @@ var game: Node
 var world
 var assets: SAAssets
 var cam: Camera3D
+const SurvivalInventory := preload("res://scripts/kit/voxel_inventory.gd")
+var _boom_length := -1.0
+var _boom_shape := SphereShape3D.new()
 var body_root: Node3D
 var ped_holder: Node3D
 var animator: RefCounted
@@ -145,6 +148,7 @@ func _ready() -> void:
 	if VoxelProfile.avatar_enabled() or OS.get_cmdline_user_args().has("--voxel-avatar"):
 		set_voxel_avatar(true, false)
 
+	_boom_shape.radius = 0.22
 	cam = Camera3D.new()
 	cam.top_level = true
 	cam.far = 750.0
@@ -368,13 +372,27 @@ func _unhandled_input(ev: InputEvent) -> void:
 			_refresh_weapon_mesh()
 	elif ev is InputEventKey and ev.pressed and not ev.echo:
 		var k: int = ev.physical_keycode
+		if slot == 8 and _voxel_mode and car == null:
+			if k == KEY_I:
+				game.toast(SurvivalInventory.instructions())
+				get_viewport().set_input_as_handled()
+				return
+			if ev.shift_pressed and k >= KEY_1 and k <= KEY_5:
+				var result := SurvivalInventory.craft(k - KEY_1)
+				if result != Blocks.AIR:
+					_choose_block(_block_palette.find(result), false)
+					game.toast("Fabricaste %s ×%d." % [Blocks.NAMES[result], SurvivalInventory.count(result)])
+				else:
+					game.toast("Te faltan materiales o espacio. Pulsa I para ver las recetas.")
+				get_viewport().set_input_as_handled()
+				return
 		if k >= KEY_1 and k <= KEY_9:
 			slot = k - KEY_1
 			_refresh_weapon_mesh()
 			if slot == 8:
 				_choose_block(VoxelProfile.block_index(), false)
 				if game != null:
-					game.toast("Bloques: TAB abre el catálogo · RePág/AvPág cambia · clic derecho coloca")
+					game.toast("Bloques: TAB catálogo · clic derecho coloca · I recetas y crafteo" if _voxel_mode else "Bloques: TAB catálogo · clic derecho coloca")
 		if slot == 8 and car == null:
 			if k == KEY_TAB:
 				_show_block_catalog()
@@ -711,7 +729,9 @@ func _walk(delta: float) -> void:
 
 func _update_camera(delta: float) -> void:
 	var target_fov: float = 52.0 if aiming else (76.0 if (car != null and car.speed_kmh() > 60.0) else 70.0)
-	cam.fov = lerpf(cam.fov, target_fov, minf(1.0, delta * 9.0))
+	if not aiming and not first_person and game != null and game.get("physics_mod") != null:
+		target_fov += game.physics_mod.camera_lens_pulse()
+	cam.fov = lerpf(cam.fov, target_fov, 1.0 - exp(-delta * 9.0))
 	look_idle += delta
 	if car != null and look_idle > 1.4 and not dead:
 		var f: Vector3 = car.global_transform.basis.z
@@ -726,6 +746,7 @@ func _update_camera(delta: float) -> void:
 	var shoulder_x: float = 0.58 if (aiming or cam_mode == 1) else (0.28 if car == null else 0.0)
 	var target := global_position + Vector3(0, eye_y, 0) + cb.x * shoulder_x
 	if first_person and car == null:
+		_boom_length = -1.0
 		cam.global_transform = Transform3D(cb, global_position + Vector3(0, eye_y, 0))
 		body_root.visible = false
 		return
@@ -733,13 +754,39 @@ func _update_camera(delta: float) -> void:
 		body_root.visible = true
 	var base_d: float = 5.2 if (_voxel_mode and elytra.active) else (2.4 if aiming else (3.2 if cam_mode == 1 else cam_dist))
 	var dist: float = base_d * (1.65 if car != null else 1.0)
-	var to := target + cb.z * dist
-	var q := PhysicsRayQueryParameters3D.create(target, to, 1, [get_rid()])
-	var hit := get_world_3d().direct_space_state.intersect_ray(q)
-	var pos: Vector3 = to if hit.is_empty() else (hit["position"] as Vector3) - cb.z * 0.28
-	if game != null and game.get("physics_mod") != null:
-		pos += cb * game.physics_mod.camera_shake_offset()
-	cam.global_transform = Transform3D(cb, pos)
+	var anchor := global_position + Vector3(0, eye_y, 0)
+	var space := get_world_3d().direct_space_state
+	var excluded: Array[RID] = [get_rid()]
+	if car != null:
+		excluded.append(car.get_rid())
+	# Sweep the shoulder separately so the boom never starts across a wall.
+	if shoulder_x > 0.0:
+		target = anchor + cb.x * _camera_clearance(space, anchor, cb.x * shoulder_x, excluded)
+	var free := _camera_clearance(space, target, cb.z * dist, excluded)
+	# Contract right away at a wall; extend smoothly only after space opens.
+	if _boom_length < 0.0 or free < _boom_length:
+		_boom_length = free
+	else:
+		_boom_length = lerpf(_boom_length, free, 1.0 - exp(-delta * 8.0))
+	cam.global_transform = Transform3D(cb, target + cb.z * _boom_length)
+
+func _camera_clearance(space: PhysicsDirectSpaceState3D, origin: Vector3, motion: Vector3, excluded: Array[RID]) -> float:
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = _boom_shape
+	query.transform = Transform3D(Basis.IDENTITY, origin)
+	query.motion = motion
+	query.collision_mask = 1
+	query.exclude = excluded
+	var limits := space.cast_motion(query)
+	var distance := motion.length()
+	var safe := distance * limits[0] if limits.size() == 2 else distance
+	# A ray with hit_from_inside covers sweeps already overlapping a surface.
+	var ray := PhysicsRayQueryParameters3D.create(origin, origin + motion, 1, excluded)
+	ray.hit_from_inside = true
+	var hit := space.intersect_ray(ray)
+	if not hit.is_empty():
+		safe = minf(safe, maxf(0.0, origin.distance_to(hit["position"]) - _boom_shape.radius))
+	return safe
 
 func _aim(dist: float, mask: int = 1 | 2 | 8 | 16, areas: bool = false) -> Dictionary:
 	var from := cam.global_position
@@ -796,11 +843,16 @@ func _use() -> void:
 	if bool(w.get("block", false)):
 		# Use the same reach and pick rules as the construction outline.
 		var cell = _target_block(false)
-		if cell != null and world.break_block(cell, fwd * 3.0) != Blocks.AIR:
-			if animator != null:
-				animator.trigger_punch()
-			if game != null:
-				game.on_block_broken(Vector3(cell) + Vector3.ONE * .5)
+		if cell != null:
+			var old: int = world.get_block(cell)
+			if Blocks.breakable(old) and (not _voxel_mode or SurvivalInventory.add(old)):
+				if world.break_block(cell, fwd * 3.0) != Blocks.AIR:
+					if animator != null and not _voxel_mode:
+						animator.trigger_punch()
+					if game != null:
+						game.on_block_broken(Vector3(cell) + Vector3.ONE * .5)
+						if _voxel_mode:
+							game.toast("Recogiste %s ×%d." % [Blocks.NAMES[old], SurvivalInventory.count(old)])
 		return
 	if bool(w.get("melee", false)):
 		if animator != null:
@@ -851,7 +903,18 @@ func _place() -> void:
 	var me := Vector3i(floori(global_position.x), floori(global_position.y), floori(global_position.z))
 	if bp == me or bp == me + Vector3i(0, 1, 0):
 		return
-	world.set_block(bp, _block_palette[_block_selection])
+	var id: int = _block_palette[_block_selection]
+	if world.get_block(bp) != Blocks.AIR:
+		return
+	if _voxel_mode and not SurvivalInventory.spend(id):
+		game.toast("No te queda %s. Pulsa I para ver las recetas." % Blocks.NAMES[id])
+		return
+	world.set_block(bp, id)
+	if _voxel_mode:
+		if world.get_block(bp) != id:
+			SurvivalInventory.add(id)
+		else:
+			game.toast("%s ×%d" % [Blocks.NAMES[id], SurvivalInventory.count(id)])
 
 func _shoot_ray(dir: Vector3, dist: float, dmg: float) -> void:
 	var from := global_position + Vector3(0, 1.38, 0)

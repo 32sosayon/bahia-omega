@@ -3,6 +3,7 @@ extends CanvasLayer
 
 const Elytra := preload("res://scripts/kit/elytra_flight.gd")
 const Controls := preload("res://scripts/kit/mcpy_controls.gd")
+const Inventory := preload("res://scripts/kit/voxel_inventory.gd")
 const Profile := preload("res://scripts/kit/voxel_profile.gd")
 const NBT := preload("res://scripts/mcpy_chunk_io.gd")
 const EXPORT := "user://mcpy_export"
@@ -38,6 +39,9 @@ var _outline_bounds: Dictionary = {}
 var _pending_edit := 0
 var _wall_blocked := false
 var _jump_until := -1
+var _realm_hp := 100.0
+var _hurt_cooldown := 0.0
+var _craft_help := false
 
 func setup(owner_city: Node) -> void:
 	city = owner_city
@@ -115,6 +119,8 @@ func _build() -> void:
 	_population = preload("res://scripts/mcpy_mob_population.gd").new()
 	_population.setup(_world, _avatar)
 	_view.add_child(_population)
+	_population.avatar_damaged.connect(_on_creature_damage)
+	_population.creature_defeated.connect(_on_creature_defeated)
 
 	_info = Label.new()
 	_info.position = Vector2(24, 16)
@@ -123,7 +129,7 @@ func _build() -> void:
 	_info.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_info)
 	_note = Label.new()
-	_note.position = Vector2(24, 112)
+	_note.position = Vector2(24, 128)
 	_note.add_theme_font_size_override("font_size", 17)
 	_style(_note)
 	_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -160,7 +166,7 @@ func _build_hotbar() -> void:
 	for i in Controls.SLOT_COUNT:
 		var card := PanelContainer.new()
 		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		card.custom_minimum_size = Vector2(54, 51)
+		card.custom_minimum_size = Vector2(54, 62)
 		_hotbar.add_child(card)
 		_slots.append(card)
 		var label := Label.new()
@@ -185,7 +191,7 @@ func _redraw_hotbar() -> void:
 		fill.set_border_width_all(3 if selected else 1)
 		_slots[i].add_theme_stylebox_override("panel", fill)
 		var caption := String(Blocks.NAMES[_palette[n]]).get_slice(" ", 0) if valid else "—"
-		_slot_labels[i].text = "%d\n%s" % [i + 1, caption.left(8)]
+		_slot_labels[i].text = "%d  ×%d\n%s" % [i + 1, Inventory.count(_palette[n]) if valid else 0, caption.left(8)]
 		_slots[i].tooltip_text = Blocks.NAMES[_palette[n]] if valid else ""
 
 func _build_target_outline() -> void:
@@ -243,6 +249,8 @@ func leave() -> void:
 	_wall_blocked = false
 	_jump_until = -1
 	_target_outline.hide()
+	_craft_help = false
+	_note.hide()
 	_population.set_active(false)
 	inside = false
 	hide()
@@ -261,6 +269,9 @@ func _input(event: InputEvent) -> void:
 		return
 	if not inside:
 		return
+	# With the cursor free, both press and release must reach the HUD buttons.
+	if event is InputEventMouse and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		return
 	if event is InputEventKey and event.physical_keycode == KEY_W and not event.echo:
 		if not event.pressed:
 			_controls.release_forward()
@@ -271,8 +282,6 @@ func _input(event: InputEvent) -> void:
 		_avatar.rotate_y(-event.relative.x * 0.0023)
 		_eye.rotation.x = clampf(_eye.rotation.x - event.relative.y * 0.0023, -1.45, 1.45)
 	elif event is InputEventMouseButton and event.pressed:
-		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
-			return
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			_pending_edit = -1
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
@@ -282,6 +291,10 @@ func _input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_cycle(-1)
 	elif event is InputEventKey and event.pressed and not event.echo:
+		if event.shift_pressed and event.physical_keycode >= KEY_1 and event.physical_keycode <= KEY_5 and _controls_captured():
+			_craft(event.physical_keycode - KEY_1)
+			get_viewport().set_input_as_handled()
+			return
 		if event.physical_keycode >= KEY_1 and event.physical_keycode <= KEY_9 and _controls_captured():
 			_selection = Controls.slot_index(_selection, event.physical_keycode - KEY_1 + 1, _palette.size())
 			Profile.set_block_index(_selection)
@@ -298,6 +311,16 @@ func _input(event: InputEvent) -> void:
 				_cycle(-9 if event.shift_pressed else -1)
 			KEY_BRACKETRIGHT, KEY_PAGEDOWN:
 				_cycle(9 if event.shift_pressed else 1)
+			KEY_I:
+				_craft_help = not _craft_help
+				if _craft_help:
+					_notify(Inventory.instructions())
+				else:
+					_note.hide()
+			KEY_E:
+				var hint: String = _population.friendly_near()
+				if not hint.is_empty():
+					_notify(hint)
 			KEY_N:
 				_elytra.toggle(_avatar.is_on_floor(), _avatar.velocity.y)
 				_refresh()
@@ -325,6 +348,7 @@ func _controls_captured() -> bool:
 func _physics_process(delta: float) -> void:
 	if not inside:
 		return
+	_hurt_cooldown = maxf(0.0, _hurt_cooldown - delta)
 	_world.update_around(_avatar.position)
 	if not _spawned:
 		if not _world.is_ready_at(_avatar.position):
@@ -345,8 +369,11 @@ func _physics_process(delta: float) -> void:
 	_eye.fov = Controls.eased_fov(_eye.fov, sprint, _elytra.active, delta)
 	_update_target(captured)
 	if _pending_edit != 0:
-		if captured: _edit(_pending_edit > 0)
+		if captured and (_pending_edit > 0 or not _attack_creature()):
+			_edit(_pending_edit > 0)
 		_pending_edit = 0
+	if not _craft_help and _note.visible and Time.get_ticks_msec() > _note_until:
+		_note.hide()
 	var dir := _avatar.basis * Vector3(move.x, 0, move.y)
 	var speed := 4.5 * (Controls.SPRINT_FACTOR if sprint else 1.0)
 	if _elytra.active:
@@ -383,8 +410,6 @@ func _physics_process(delta: float) -> void:
 	if _save_t > 2.0:
 		_save_t = 0.0
 		_world.save_edits()
-	if _note.visible and Time.get_ticks_msec() > _note_until:
-		_note.hide()
 
 func _reset_spawn() -> void:
 	for y in range(127, 0, -1):
@@ -434,6 +459,22 @@ func _update_target(captured: bool) -> void:
 	_target_outline.scale = outline.size
 	_target_outline.show()
 
+func _attack_creature() -> bool:
+	var from := _eye.global_position
+	var to := from - _eye.global_basis.z * 3.4
+	var query := PhysicsRayQueryParameters3D.create(from, to, 1 | 32, [_avatar.get_rid()])
+	var hit := _avatar.get_world_3d().direct_space_state.intersect_ray(query)
+	var target: Node = hit.get("collider") as Node
+	if target == null or not target.is_in_group("mcpy_hostile"):
+		return false
+	target.damage(12.0)
+	return true
+
+func _on_creature_defeated(label: String, _at: Vector3) -> void:
+	var collected := Inventory.add(Blocks.MCPY_OFFSET + 16)
+	_notify("%s derrotada · recogiste carbón." % label if collected else "%s derrotada." % label)
+	_refresh()
+
 func _edit(place: bool) -> void:
 	if _target_hit.is_empty():
 		return
@@ -454,18 +495,62 @@ func _edit(place: bool) -> void:
 		var body := AABB(_avatar.position - Vector3(0.31,0,0.31), Vector3(0.62,1.72,0.62))
 		if body.intersects(AABB(Vector3(out), Vector3.ONE)):
 			return
-		_world.set_block(out, _palette[_selection])
-	elif Blocks.breakable(_world.get_block(block)):
+		var id: int = _palette[_selection]
+		if not _world.is_ready_at(Vector3(out)) or out.y < 1 or out.y >= WorldGen.H - 1:
+			return
+		if not Inventory.spend(id):
+			_notify("No te queda %s. Pica bloques o craftea con I." % Blocks.NAMES[id])
+			return
+		_world.set_block(out, id)
+	else:
+		var id := _world.get_block(block)
+		if block.y < 1 or block.y >= WorldGen.H - 1 or not Blocks.breakable(id):
+			return
+		if not Inventory.add(id):
+			_notify("No hay espacio para recoger este bloque.")
+			return
 		_world.set_block(block, Blocks.AIR)
+	_refresh()
+
+func _craft(recipe: int) -> void:
+	var id := Inventory.craft(recipe)
+	if id == Blocks.AIR:
+		_notify("Te faltan materiales o espacio. Pulsa I para ver las recetas.")
+		return
+	_selection = _palette.find(id)
+	Profile.set_block_index(_selection)
+	_craft_help = false
+	_notify("Fabricaste %s." % Blocks.NAMES[id])
+	_refresh()
+
+func _on_creature_damage(amount: float, attacker_position: Vector3, label: String) -> void:
+	if not inside or not _spawned or _hurt_cooldown > 0.0:
+		return
+	_hurt_cooldown = 0.75
+	_realm_hp = maxf(0.0, _realm_hp - amount)
+	if _realm_hp == 0.0:
+		_elytra.cancel()
+		_reset_spawn()
+		_realm_hp = 100.0
+		_hurt_cooldown = 2.0
+		_notify("Volviste al inicio. Conservaste tus materiales.")
+	else:
+		var away := _avatar.position - attacker_position
+		away.y = 0.0
+		_avatar.velocity += away.normalized() * 2.5
+		_notify("%s te golpeó." % label)
+	_refresh()
 
 func _refresh() -> void:
 	if _info == null:
 		return
-	var name: String = Blocks.NAMES[_palette[_selection]]
-	_info.text = "MUNDO MCPY %s\nBloque %02d/%02d · %s\n[WASD] caminar · [2×W] correr  [Espacio] saltar  [1–9 o rueda] elegir  [Clic izq./der.] picar/colocar\n[N] élitras  [Mayús+Espacio] cohete (%d)  [F7] exportar  [F6] volver" % ["· CARGANDO" if not _spawned else ("· PLANEANDO" if _elytra.active else ""), _selection + 1, _palette.size(), name, _elytra.rockets]
+	var id: int = _palette[_selection]
+	_info.text = "MUNDO MCPY %s  |  Salud %d/100\nBloque %02d/%02d · %s ×%d\n[WASD] caminar · [2×W] correr · [1–9 / rueda] elegir · [Clic izq./der.] picar/colocar\n[I] recetas · [E] criatura cercana · [N] élitras · [Mayús+Espacio] cohete (%d) · [F6] volver" % ["· CARGANDO" if not _spawned else ("· PLANEANDO" if _elytra.active else ""), _realm_hp, _selection + 1, _palette.size(), Blocks.NAMES[id], Inventory.count(id), _elytra.rockets]
 	_redraw_hotbar()
 
 func _notify(text: String) -> void:
+	if text != Inventory.instructions():
+		_craft_help = false
 	_note.text = text
 	_note.show()
 	_note_until = Time.get_ticks_msec() + 3500

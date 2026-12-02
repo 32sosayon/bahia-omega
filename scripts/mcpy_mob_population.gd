@@ -4,6 +4,11 @@ extends Node3D
 ## original pixel art and do not depend on downloaded skins or the city AI.
 
 const MAX_WALKERS := 7
+const MAX_CREATURES := 4
+const Creature := preload("res://scripts/mcpy_creature.gd")
+
+signal avatar_damaged(amount: float, attacker_position: Vector3, label: String)
+signal creature_defeated(label: String, at: Vector3)
 const SPAWN_RADIUS := 14.0
 const DESPAWN_RADIUS := 41.0
 const ROLE_NAMES := ["Guía", "Minera", "Guardabosques"]
@@ -16,10 +21,12 @@ static var _materials: Dictionary = {}
 var _terrain: VoxelWorld
 var _avatar: CharacterBody3D
 var _walkers: Array[Walker] = []
+var _creatures: Array[Creature] = []
 var _rng := RandomNumberGenerator.new()
 var _active: bool = false
 var _spawn_wait: float = 0.0
 var _serial: int = 0
+var _creature_serial: int = 0
 
 func setup(terrain: VoxelWorld, avatar: CharacterBody3D) -> void:
 	_terrain = terrain
@@ -34,9 +41,23 @@ func set_active(enabled: bool) -> void:
 	for w in _walkers:
 		if is_instance_valid(w):
 			w.set_physics_process(enabled)
+	for creature in _creatures:
+		if is_instance_valid(creature):
+			creature.set_physics_process(enabled)
 
 func population_count() -> int:
 	return _walkers.size()
+
+func creature_count() -> int:
+	return _creatures.size()
+
+func friendly_near() -> String:
+	if not is_instance_valid(_avatar):
+		return ""
+	for creature in _creatures:
+		if is_instance_valid(creature) and creature.kind == Creature.Kind.GOLDWING and creature.global_position.distance_squared_to(_avatar.global_position + Vector3.UP) < 16.0:
+			return "Alita dorada: no te atacará. Si te acercas mucho, se aleja volando."
+	return ""
 
 func _ready() -> void:
 	set_physics_process(_active)
@@ -48,6 +69,7 @@ func _physics_process(dt: float) -> void:
 	if _spawn_wait > 0.0:
 		return
 	_spawn_wait = 0.55
+	_update_creatures()
 	for i in range(_walkers.size() - 1, -1, -1):
 		var w := _walkers[i]
 		if not is_instance_valid(w):
@@ -79,7 +101,53 @@ func _unoccupied(at: Vector3) -> bool:
 	for w in _walkers:
 		if is_instance_valid(w) and w.global_position.distance_squared_to(at) < 6.25:
 			return false
+	for creature in _creatures:
+		if is_instance_valid(creature) and creature.global_position.distance_squared_to(at) < 6.25:
+			return false
 	return true
+
+func _update_creatures() -> void:
+	for i in range(_creatures.size() - 1, -1, -1):
+		var actor := _creatures[i]
+		if not is_instance_valid(actor) or actor.is_queued_for_deletion():
+			_creatures.remove_at(i)
+		elif actor.global_position.distance_squared_to(_avatar.global_position) > DESPAWN_RADIUS * DESPAWN_RADIUS or actor.position.y < -3.0:
+			_creatures.remove_at(i)
+			actor.queue_free()
+	if _creatures.size() >= MAX_CREATURES:
+		return
+	var birds := 0
+	for actor in _creatures:
+		if actor.kind == Creature.Kind.GOLDWING:
+			birds += 1
+	var kind := Creature.Kind.GOLDWING if birds * 2 <= _creatures.size() else Creature.Kind.BASALT
+	for trial in 6:
+		var yaw := _rng.randf_range(-0.86, 0.86) if trial < 3 and _creatures.size() < 2 else _rng.randf_range(-PI, PI)
+		var offset := (-_avatar.global_basis.z).rotated(Vector3.UP, yaw) * _rng.randf_range(7.5, SPAWN_RADIUS)
+		var p := _avatar.global_position + offset
+		if not _terrain.is_ready_at(p):
+			continue
+		var floor := surface_near(_terrain, p, 5, 3)
+		if floor == Vector3.INF or not _unoccupied(floor):
+			continue
+		if kind == Creature.Kind.GOLDWING:
+			floor.y += 1.45
+			if _terrain.get_block(Vector3i(floor.floor()) + Vector3i.UP) != Blocks.AIR:
+				continue
+		var actor := Creature.new()
+		actor.configure(kind, _avatar, floor, _creature_serial)
+		actor.avatar_damaged.connect(_emit_damage)
+		actor.defeated.connect(_emit_defeat)
+		_creature_serial += 1
+		add_child(actor)
+		_creatures.append(actor)
+		return
+
+func _emit_damage(amount: float, attacker_position: Vector3, label: String) -> void:
+	avatar_damaged.emit(amount, attacker_position, label)
+
+func _emit_defeat(label: String, at: Vector3) -> void:
+	creature_defeated.emit(label, at)
 
 static func surface_near(terrain: VoxelWorld, at: Vector3, below: int, above: int) -> Vector3:
 	var x := floori(at.x)
