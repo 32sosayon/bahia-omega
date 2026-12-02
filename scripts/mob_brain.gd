@@ -24,7 +24,14 @@ var target: Node3D = null
 var follow_leader: Node3D = null
 var look_pos := Vector3.ZERO
 var phone_t: float = 0.0
+const MELEE_REACH := 2.05
+const MELEE_WINDUP := 0.14
 var shoot_cd: float = 0.0
+var _melee_t := 0.0
+var _melee_pose := 0.0
+var _melee_target: Node3D
+var _anim_velocity := Vector3.ZERO
+var _move_velocity := Vector3.ZERO
 var think_cd: float = 0.0
 var lane_turn_cd: float = 0.0
 var _tick_mod: int = 0
@@ -173,10 +180,8 @@ func _physics_process(delta: float) -> void:
 		return
 	var pl: Node3D = game.player if game != null else null
 	var dist_p: float = mob.global_position.distance_to(pl.global_position) if pl != null else 0.0
-	# 60 FPS LOD: distant NPCs (>28m) run every 3rd physics tick!
-	if dist_p > 28.0 and (Engine.get_physics_frames() % 3) != _tick_mod:
-		return
-
+	# AI decisions have a distance budget; collision and gravity must still run
+	# every tick. Skipping the full body update slows and jerks distant walkers.
 	t -= delta
 	shoot_cd -= delta
 	think_cd -= delta
@@ -186,7 +191,7 @@ func _physics_process(delta: float) -> void:
 	_admire_cd = maxf(0.0, _admire_cd - delta)
 	if mob.mind != null:
 		mob.mind.update(delta)
-	if think_cd <= 0.0:
+	if think_cd <= 0.0 and (dist_p <= 28.0 or state in [S.CHASE, S.FIGHT] or (Engine.get_physics_frames() % 3) == _tick_mod):
 		# Distant NPCs think half as often — saves ~50% AI CPU beyond 28m
 		think_cd = 0.55 if dist_p > 28.0 else 0.30
 		_think()
@@ -286,7 +291,7 @@ func _physics_process(delta: float) -> void:
 			if t <= 0.0:
 				_new_walk()
 		S.CHASE:
-			show_gun = mob.has_gun and (mob.kind != Mob.Kind.COP or game.wanted() >= 2)
+			show_gun = _can_shoot() and _melee_pose <= 0.0
 			if target == null or not is_instance_valid(target):
 				_new_walk()
 			else:
@@ -294,7 +299,7 @@ func _physics_process(delta: float) -> void:
 				to2.y = 0.0
 				var d2: float = to2.length()
 				face_dir = to2
-				if d2 > 2.2:
+				if d2 > (5.0 if _can_shoot() else 1.4):
 					move = to2.normalized() * 5.6
 				_melee_or_shoot(d2)
 				if warn_cd <= 0.0 and mob.mind != null and mob.kind == Mob.Kind.COP and d2 < 26.0:
@@ -303,7 +308,7 @@ func _physics_process(delta: float) -> void:
 				if t <= 0.0 or d2 > 62.0:
 					_new_walk()
 		S.FIGHT:
-			show_gun = mob.has_gun
+			show_gun = _can_shoot() and _melee_pose <= 0.0
 			if target == null or not is_instance_valid(target) or (target is Mob and (target as Mob).dead_flag()):
 				target = null
 				if follow_leader != null and is_instance_valid(follow_leader):
@@ -316,12 +321,15 @@ func _physics_process(delta: float) -> void:
 				to3.y = 0.0
 				var d3: float = to3.length()
 				face_dir = to3
-				if d3 > 15.0:
+				if not _can_shoot():
+					if d3 > 1.4:
+						move = to3.normalized() * 4.0
+				elif d3 > 15.0:
 					move = to3.normalized() * 4.4
-				elif d3 < 5.5:
-					move = -to3.normalized() * 2.2
-				else:
-					move = to3.normalized().rotated(Vector3.UP, PI * 0.5) * 2.0
+				elif d3 > MELEE_REACH and d3 < 5.5:
+					move = -to3.normalized() * 2.0
+				elif d3 > MELEE_REACH:
+					move = to3.normalized().rotated(Vector3.UP, PI * 0.5) * 1.7
 				_melee_or_shoot(d3)
 				if warn_cd <= 0.0 and mob.mind != null:
 					warn_cd = randf_range(4.5, 7.5)
@@ -336,18 +344,23 @@ func _physics_process(delta: float) -> void:
 			if mob.global_position.distance_to(look_pos) > 3.0:
 				move = (look_pos - mob.global_position).normalized() * 1.6
 
+	_update_melee(delta)
+	if _melee_pose > 0.0:
+		show_gun = false
+		move *= 0.35
 	mob.set_prop_state(show_gun, show_phone)
 
-	move += knock
+	_move_velocity = _move_velocity.move_toward(move, (12.0 if move.length_squared() > 0.01 else 16.0) * delta)
+	mob.velocity.x = _move_velocity.x + knock.x
+	mob.velocity.z = _move_velocity.z + knock.z
 	knock = knock.move_toward(Vector3.ZERO, 16.0 * delta)
-	mob.velocity.x = move.x
-	mob.velocity.z = move.z
 	if mob.is_on_floor():
 		mob.velocity.y = -0.5
 	else:
 		mob.velocity.y = maxf(mob.velocity.y - 19.6 * delta, -24.0)
 	mob.move_and_slide()
 
+	_turn_rate = 0.0
 	if face_dir.length() > 0.1 and state != S.DANCE:
 		var prev_y: float = mob.body_root.rotation.y
 		mob.body_root.rotation.y = lerp_angle(prev_y, atan2(face_dir.x, face_dir.z), minf(1.0, delta * 9.0))
@@ -362,14 +375,21 @@ func _physics_process(delta: float) -> void:
 			var wyaw: float = atan2(to_p.x, to_p.z)
 			head_yaw = wrapf(wyaw - mob.body_root.rotation.y, -PI, PI)
 			head_pitch = clampf(to_p.y * 0.12, -0.35, 0.35)
-		var hspd: float = Vector2(mob.velocity.x, mob.velocity.z).length()
+		var real := mob.get_real_velocity()
+		_anim_velocity = _anim_velocity.lerp(Vector3(real.x, 0.0, real.z), 1.0 - exp(-12.0 * delta))
+		var hspd: float = _anim_velocity.length()
+		var travel := _anim_velocity.normalized()
+		var forward := mob.body_root.global_basis.z
+		var side := mob.body_root.global_basis.x
 		var aname: String = _anim_name()
 		var is_2h: bool = mob.weapon_name in ["ak47", "chromegun", "m4"]
 		if mob.animator != null:
 			mob.animator.update(delta, {
 				"speed": hspd,
 				"mode": aname,
-				"sprint": state == S.FLEE or _walk_style == "jog" or (state == S.FOLLOW and hspd > 4.5),
+				"sprint": hspd > 4.5 and state in [S.FLEE, S.FOLLOW, S.WANDER, S.CHASE, S.FIGHT, S.INVESTIGATE],
+				"travel_forward": forward.dot(travel),
+				"travel_side": side.dot(travel),
 				"grounded": mob.is_on_floor(),
 				"aiming": aname == "aim",
 				"holding_gun": show_gun,
@@ -379,7 +399,7 @@ func _physics_process(delta: float) -> void:
 				"head_pitch": head_pitch
 			})
 		elif mob.human != null:
-			mob.human.animate(delta, hspd, aname)
+			mob.human.animate(delta, hspd, aname, {"punch_progress": 1.0 - _melee_pose / 0.30})
 
 	if mob.global_position.y < -22.0:
 		mob.queue_free()
@@ -405,10 +425,11 @@ func _anim_name() -> String:
 		S.DANCE:
 			return "dance"
 		S.CHASE, S.FIGHT:
-			var armed: bool = mob.has_gun and (mob.is_gang() or (mob.kind == Mob.Kind.COP and game.wanted() >= 2))
-			if armed and target != null and is_instance_valid(target) and mob.global_position.distance_to(target.global_position) < 32.0:
+			if _melee_pose > 0.0:
+				return "punch"
+			if _can_shoot() and is_instance_valid(target) and mob.global_position.distance_to(target.global_position) < 32.0:
 				return "aim"
-			return "punch" if (target != null and is_instance_valid(target) and mob.global_position.distance_to(target.global_position) < 2.2) else "walk"
+			return "walk"
 	return "idle"
 
 func _start_chat(o: Mob) -> void:
@@ -610,14 +631,36 @@ func _nearest_enemy(r: float) -> Node3D:
 				best = m
 	return best
 
+func _can_shoot() -> bool:
+	return mob.has_gun and (mob.is_gang() or (mob.kind == Mob.Kind.COP and game != null and game.wanted() >= 2))
+
 func _melee_or_shoot(d: float) -> void:
-	var tgt := target
-	if tgt == null or not is_instance_valid(tgt):
+	if shoot_cd > 0.0 or not is_instance_valid(target):
 		return
-	if d < 1.9 and shoot_cd <= 0.0 and not mob.is_gang():
-		shoot_cd = 0.85
-		if tgt.has_method("damage"):
-			tgt.damage(9.0, (tgt.global_position - mob.global_position).normalized())
-	elif d < 32.0 and d > 2.4 and shoot_cd <= 0.0 and (mob.is_gang() or (mob.kind == Mob.Kind.COP and game.wanted() >= 2)):
-		shoot_cd = randf_range(0.75, 1.45)
-		mob.shoot_target(tgt)
+	if d <= MELEE_REACH:
+		if absf(target.global_position.y - mob.global_position.y) > 1.1:
+			return
+		shoot_cd = 0.82
+		_melee_t = MELEE_WINDUP
+		_melee_pose = 0.30
+		_melee_target = target
+		if mob.animator != null:
+			mob.animator.trigger_punch()
+	elif d < 32.0 and _can_shoot():
+		if mob.shoot_target(target):
+			shoot_cd = randf_range(0.80, 1.55)
+		else:
+			shoot_cd = 0.25
+
+func _update_melee(delta: float) -> void:
+	_melee_pose = maxf(_melee_pose - delta, 0.0)
+	if _melee_t <= 0.0:
+		return
+	if state not in [S.CHASE, S.FIGHT] or not is_instance_valid(_melee_target) or _melee_target != target:
+		_melee_t = 0.0
+		_melee_target = null
+		return
+	_melee_t = maxf(_melee_t - delta, 0.0)
+	if _melee_t <= 0.0:
+		mob.strike_target(_melee_target, MELEE_REACH)
+		_melee_target = null

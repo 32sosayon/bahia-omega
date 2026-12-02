@@ -21,6 +21,15 @@ godot --headless --path . -- --selftest
 ```
 El informe de la prueba indica el modo utilizado y se escribe en la carpeta de datos de usuario de Godot. Un código de salida distinto de cero significa que no pasó.
 
+## Actualización: noche, NPC y construcción
+
+- **F8:** cambia entre los looks; el preset **Noche natural** y el ciclo de 24 h usan luz ambiental más neutra y farolas cálidas. Se retiraron los adornos de neón añadidos a Grove Street.
+- **NPC:** diálogos y subtítulos chilenos. Prioriza voz del sistema `es-CL`, después otras voces de español latinoamericano; no usa inglés como reemplazo.
+- **Construcción:** selecciona el slot **9**, abre el catálogo con **Tab**, coloca con clic derecho y retira con clic izquierdo. RePág/AvPág o corchetes cambian el bloque. Conserva los bloques preexistentes. El catálogo de MCPY se porta como piezas de construcción; no añade redstone, automatización, mods de Python ni inventario del juego oficial.
+- **Jefes:** **F4** invoca al dragón; **F12** invoca al Espectro, una criatura original inspirada en el Wither. Se invoca un jefe a la vez. Ambos reciben y causan daño dentro del juego.
+
+En Linux, el proyecto también detecta automáticamente los archivos del mapa original ya instalados en la carpeta de datos de Godot para Bahía Omega. Este código fuente no vuelve a distribuir el mapa comercial.
+
 ## v1.5 (arreglos y vida)
 - Coches: frenada real (25 m/s a 0 en ~2,7 s / 33 m; antes 8,5 s / 109 m), aceleracion repartida entre las ruedas motrices
   (antes se multiplicaba x4), volante suavizado, choques menos letales y el coche arde ~4,5 s antes de explotar (da tiempo a salir con E).

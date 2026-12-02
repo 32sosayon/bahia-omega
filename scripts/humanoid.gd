@@ -418,7 +418,7 @@ func animate(delta: float, speed: float, mode: String, extra: Dictionary = {}) -
 			l_hip = -0.15
 			r_hip = 0.25
 		"punch":
-			var p := maxf(0.0, sin(t * 7.0))
+			var p := sin(clampf(float(extra.get("punch_progress", 0.48)), 0.0, 1.0) * PI)
 			r_sh = Vector3(-0.6 - 1.0 * p, 0, 0.1)
 			r_el = Vector3(-1.3 + 1.2 * p, 0, 0)
 			l_sh = Vector3(-0.9, 0, -0.15)

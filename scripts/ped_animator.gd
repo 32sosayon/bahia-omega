@@ -22,6 +22,8 @@ var stagger_dir := Vector2.ZERO
 var roll_timer: float = 0.0
 var _cur_rot: Array[Vector3] = []
 var _cur_pelvis_y: float = 0.93
+var _left_arm_drop_adjust: float = 0.0
+var _right_arm_drop_adjust: float = 0.0
 
 func _init(p_skel: Skeleton3D, p_side_sign: float = 1.0, p_base_pelvis_y: float = 0.93) -> void:
 	skel = p_skel
@@ -37,7 +39,20 @@ func _init(p_skel: Skeleton3D, p_side_sign: float = 1.0, p_base_pelvis_y: float 
 	_cur_rot[5] = Vector3(0.06, 0.0, -DROP_Z * side_sign)
 	_cur_rot[6] = Vector3(0.20, 0.0, 0.0)
 	if skel != null and skel.get_bone_count() >= 13:
+		_left_arm_drop_adjust = _calibrated_drop(4, DROP_Z * side_sign) - DROP_Z * side_sign
+		_right_arm_drop_adjust = _calibrated_drop(6, -DROP_Z * side_sign) + DROP_Z * side_sign
+		_cur_rot[3].z += _left_arm_drop_adjust
+		_cur_rot[5].z += _right_arm_drop_adjust
 		_apply_immediate()
+
+func _calibrated_drop(forearm: int, fallback: float) -> float:
+	# Rigs reset their joint rest bases to identity. Use the actual elbow
+	# direction for the upper-arm roll instead of one angle for every model.
+	var arm := skel.get_bone_rest(forearm).origin
+	if arm.y > -0.03 or absf(arm.x) < 0.03:
+		return fallback
+	var desired := atan2(-arm.x, -arm.y)
+	return clampf(desired, -1.30, 1.30)
 
 func trigger_punch() -> void:
 	punch_timer = 0.30
@@ -80,9 +95,13 @@ func update(dt: float, state: Dictionary) -> void:
 	var target_head_yaw: float = clampf(float(state.get("head_yaw", 0.0)), -0.95, 0.95)
 	var target_head_pitch: float = clampf(float(state.get("head_pitch", 0.0)), -0.45, 0.45)
 
-	var is_moving: bool = spd > 0.32
-	var rate: float = 12.8 if sprint else (8.4 if is_moving else (5.8 if mode == "dance" else 1.85))
-	phase += dt * rate
+	var is_moving: bool = spd > 0.20
+	var weight := smoothstep(0.17, 1.25, spd)
+	var forward := clampf(float(state.get("travel_forward", 1.0)), -1.0, 1.0)
+	var side := clampf(float(state.get("travel_side", 0.0)), -1.0, 1.0)
+	var stride := lerpf(1.26, 2.65, smoothstep(2.2, 6.0, spd))
+	var rate: float = TAU * spd / stride if is_moving else (5.8 if mode == "dance" else 1.85)
+	phase = fposmod(phase + dt * rate, TAU * 32.0)
 	if punch_timer > 0.0:
 		punch_timer = maxf(0.0, punch_timer - dt)
 	if recoil > 0.0:
@@ -226,15 +245,18 @@ func update(dt: float, state: Dictionary) -> void:
 		l_fa.x = 1.15; r_fa.x = 1.15
 	elif is_moving:
 		# Realistic fluid walk / jog / sprint stride!
-		var amp: float = 0.84 if sprint else 0.50
+		var amp: float = lerpf(0.37, 0.74, smoothstep(2.2, 6.0, spd)) * weight
 		var sp: float = sin(phase)
 		var cp: float = cos(phase)
-		pel_y = base_pelvis_y + absf(sp) * (0.072 if sprint else 0.036)
-		pel_rot.z = sp * (0.045 if sprint else 0.03)
-		l_th.x = -sp * amp
-		r_th.x = sp * amp
-		l_ca.x = -maxf(0.0, -cp) * (0.94 if sprint else 0.58)
-		r_ca.x = -maxf(0.0, cp) * (0.94 if sprint else 0.58)
+		pel_y = base_pelvis_y + (absf(sp) - 0.5) * (0.070 if sprint else 0.035) * weight
+		pel_rot.z = (sp * 0.035 - side * 0.055) * weight
+		l_th.x = -sp * amp * forward
+		r_th.x = sp * amp * forward
+		l_th.z = sp * amp * 0.60 * side
+		r_th.z = -sp * amp * 0.60 * side
+		var knee := (0.90 if sprint else 0.52) * weight
+		l_ca.x = -maxf(0.0, -cp) * knee
+		r_ca.x = -maxf(0.0, cp) * knee
 		l_ft.x = maxf(0.0, sp) * 0.22
 		r_ft.x = maxf(0.0, -sp) * 0.22
 		spine.x = 0.20 if sprint else 0.06
@@ -248,7 +270,7 @@ func update(dt: float, state: Dictionary) -> void:
 			l_ua = Vector3(0.72, -0.24 * s, (DROP_Z - 0.05) * s)
 			l_fa = Vector3(0.95, 0.0, 0.0)
 		else:
-			var arm_amp: float = 0.85 if sprint else 0.44
+			var arm_amp: float = (0.73 if sprint else 0.37) * weight
 			l_ua = Vector3(sp * arm_amp + (0.18 if sprint else 0.04), 0.0, (DROP_Z - (0.06 if sprint else 0.0)) * s)
 			r_ua = Vector3(-sp * arm_amp + (0.18 if sprint else 0.04), 0.0, -(DROP_Z - (0.06 if sprint else 0.0)) * s)
 			l_fa.x = (1.05 if sprint else 0.26) + maxf(0.0, sp) * (0.28 if sprint else 0.22)
@@ -325,12 +347,14 @@ func update(dt: float, state: Dictionary) -> void:
 		spine.x -= 0.30 * fl
 		head.x -= 0.26 * fl
 
+	l_ua.z += _left_arm_drop_adjust
+	r_ua.z += _right_arm_drop_adjust
 	var targets: Array[Vector3] = [
 		pel_rot, spine, head,
 		l_ua, l_fa, r_ua, r_fa,
 		l_th, l_ca, l_ft, r_th, r_ca, r_ft
 	]
-	var blend: float = minf(1.0, dt * 15.0)
+	var blend: float = 1.0 - exp(-dt * 17.0)
 	_cur_pelvis_y = lerpf(_cur_pelvis_y, pel_y, blend)
 	var rest0: Vector3 = skel.get_bone_rest(0).origin
 	skel.set_bone_pose_position(0, Vector3(rest0.x, _cur_pelvis_y, rest0.z))

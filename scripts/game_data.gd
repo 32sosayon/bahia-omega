@@ -1,13 +1,26 @@
 class_name GameData
 extends RefCounted
-## El modo Costa Violeta no requiere archivos externos.
-## BAHIA_GAMEDATA puede señalar una carpeta con la estructura de res://gamedata.
+## Datos del mapa extraídos del paquete de Bahía Omega. Admite copias portables
+## y reutiliza los datos ya instalados por el usuario sin redistribuirlos.
 
 static func root() -> String:
 	var custom := OS.get_environment("BAHIA_GAMEDATA").strip_edges()
-	return custom if not custom.is_empty() else "res://gamedata"
+	if not custom.is_empty():
+		return custom
+	var old_sa_dir := OS.get_environment("BAHIA_GAMEDATA_DIR").strip_edges()
+	if not old_sa_dir.is_empty():
+		return old_sa_dir.trim_suffix("/").get_base_dir()
+	if FileAccess.file_exists("res://gamedata/sa/world_meta.json"):
+		return "res://gamedata"
+	var installed := OS.get_user_data_dir().path_join("gamedata")
+	if FileAccess.file_exists(installed.path_join("sa/world_meta.json")):
+		return installed
+	return "res://gamedata"
 
 static func sa_dir() -> String:
+	var legacy := OS.get_environment("BAHIA_GAMEDATA_DIR").strip_edges()
+	if OS.get_environment("BAHIA_GAMEDATA").strip_edges().is_empty() and not legacy.is_empty():
+		return legacy
 	return root().path_join("sa")
 
 static func paths_file() -> String:
