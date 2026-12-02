@@ -16,3 +16,8 @@ El patio usa bloques editables propios. Las casas, calles y geometría original 
 - Se conservan extracción, crafteo, criaturas, élitras y los controles de MCPY.
 
 Referencias creativas: [San Andreas con Minecraft](https://www.youtube.com/watch?v=go1AIaoMamc), [personaje de la ciudad en Minecraft](https://www.youtube.com/watch?v=12hTtLZ6a24&t=10) y [mundo de bloques con elementos de GTA](https://www.youtube.com/watch?v=jwdSdrZD9Xo). Es una implementación propia en Godot, no el mod privado de los videos.
+
+## Aspecto personal
+- **Medianoche azul** es el estilo original renovado. **K** en la ciudad recorre el vestuario cuando tienes activado el avatar voxel. **K** en MCPY alterna entre el personaje urbano y tu avatar voxel.
+- Para un aspecto propio, usa tu PNG de skin **clásica de Java, 64×64 píxeles**, y guárdalo como `skin.png` en la carpeta de datos de Godot del juego. El primer estilo voxel lee el PNG local con su segunda capa y las articulaciones. No descarga ni comparte el archivo. Las skins de brazos delgados y el formato antiguo 64×32 no están incluidos.
+- [Guía de aspectos personalizados de Minecraft: Java Edition](https://help.minecraft.net/hc/es-es/articles/4408894664461-minecraft-skins-for-java-edition).

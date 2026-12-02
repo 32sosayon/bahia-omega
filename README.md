@@ -1,5 +1,7 @@
 # Bahia Omega — GTA SA x Vice City neon (Godot 4.7)
 
+![Ilustración original del cruce de Bahía Omega: una ciudad y un bosque voxel unidos por un portal](docs/portada-cruce.svg)
+
 Mundo de San Andreas con ambiente Vice City: tiendas, atracos, banco, mineria, crafteo, pesca,
 mascotas, portales DMT, arena de choques, ciclo dia/noche y 9 capitulos de lore.
 

@@ -2,6 +2,8 @@ extends CanvasLayer
 ## A self-contained world in its own viewport. The city is paused, not reloaded.
 
 const CityBuggy := preload("res://scripts/kit/mcpy_city_buggy.gd")
+const VoxelLook := preload("res://scripts/kit/voxel_avatar.gd")
+const SkinAtlas := preload("res://scripts/kit/voxel_skin_atlas.gd")
 const CityAvatar := preload("res://scripts/kit/mcpy_city_avatar.gd")
 const Elytra := preload("res://scripts/kit/elytra_flight.gd")
 const Controls := preload("res://scripts/kit/mcpy_controls.gd")
@@ -23,6 +25,8 @@ var _elytra := Elytra.new()
 var _avatar: CharacterBody3D
 var _eye: Camera3D
 var _city_avatar: Node3D
+var _realm_voxel: Node3D
+var _realm_use_voxel := false
 var _third_person := true
 var _buggy: CharacterBody3D
 var _buggy_parked := false
@@ -347,6 +351,8 @@ func _input(event: InputEvent) -> void:
 					_note.hide()
 			KEY_E:
 				_interact_pending = _controls_captured()
+			KEY_K:
+				_toggle_realm_avatar()
 			KEY_V:
 				_third_person = not _third_person
 				_refresh()
@@ -505,7 +511,31 @@ func _interact() -> void:
 		if not hint.is_empty():
 			_notify(hint)
 
+func _toggle_realm_avatar() -> void:
+	if _is_driving():
+		_notify("Bájate del buggy para cambiar el personaje.")
+		return
+	_realm_use_voxel = not _realm_use_voxel
+	if _realm_use_voxel:
+		if not is_instance_valid(_realm_voxel):
+			_realm_voxel = VoxelLook.new()
+			_realm_voxel.rotation.y = PI
+			_avatar.add_child(_realm_voxel)
+		var skin := Profile.current_skin()
+		_realm_voxel.setup(skin, SkinAtlas.read_skin() if skin == 0 else null)
+	_notify(_realm_voxel.skin_name() if _realm_use_voxel else "Personaje de la ciudad")
+	_follow_avatar_visibility(_third_person and _eye.global_position.distance_to(_avatar_eye()) > 1.05)
+
+func _follow_avatar_visibility(show_avatar: bool) -> void:
+	_city_avatar.visible = show_avatar and not _realm_use_voxel
+	if is_instance_valid(_realm_voxel):
+		_realm_voxel.visible = show_avatar and _realm_use_voxel
+
 func _animate_city_avatar(delta: float, sprint: bool) -> void:
+	if _realm_use_voxel and is_instance_valid(_realm_voxel):
+		var vel := _avatar.get_real_velocity()
+		_realm_voxel.animate(delta, Vector2(vel.x,vel.z).length(), _elytra.active, _avatar.is_on_floor(), _is_driving())
+		return
 	_city_avatar.animate(delta, _avatar.basis.inverse() * _avatar.get_real_velocity(),
 		_avatar.is_on_floor(), sprint, _elytra.active, _eye.rotation.x, _is_driving(), _buggy.rotation.y - _avatar.rotation.y)
 
@@ -529,7 +559,7 @@ func _follow_camera() -> void:
 			if not hit.is_empty():
 				safe_length = minf(safe_length, maxf(0.0, ray_origin.distance_to(hit["position"]) - 0.20))
 	_eye.global_position = anchor + offset.normalized() * safe_length
-	_city_avatar.visible = _third_person and safe_length > 1.05
+	_follow_avatar_visibility(_third_person and safe_length > 1.05)
 
 func _aim_hit(reach: float, mask: int, include_areas := false) -> Dictionary:
 	var origin := _avatar_eye()
@@ -683,7 +713,7 @@ func _refresh() -> void:
 	if _info == null:
 		return
 	var id: int = _palette[_selection]
-	_info.text = "MUNDO MCPY %s  |  Salud %d/100\nBloque %02d/%02d · %s ×%d\n[WASD] caminar · [2×W] correr · [1–9 / rueda] elegir · [Clic izq./der.] picar/colocar\n[V] %s · [I] recetas · [E] buggy / criatura · [N] élitras · [Mayús+Espacio] cohete (%d) · [F6] volver" % ["· CARGANDO" if not _spawned else ("· PLANEANDO" if _elytra.active else ""), _realm_hp, _selection + 1, _palette.size(), Blocks.NAMES[id], Inventory.count(id), "3ª persona" if _third_person else "1ª persona", _elytra.rockets]
+	_info.text = "MUNDO MCPY %s  |  Salud %d/100\nBloque %02d/%02d · %s ×%d\n[WASD] caminar · [2×W] correr · [1–9 / rueda] elegir · [Clic izq./der.] picar/colocar\n[V] %s · [K] personaje · [I] recetas · [E] buggy · [N] élitras · [Mayús+Espacio] cohete (%d) · [F6] volver" % ["· CARGANDO" if not _spawned else ("· PLANEANDO" if _elytra.active else ""), _realm_hp, _selection + 1, _palette.size(), Blocks.NAMES[id], Inventory.count(id), "3ª persona" if _third_person else "1ª persona", _elytra.rockets]
 	_redraw_hotbar()
 
 func _notify(text: String) -> void:

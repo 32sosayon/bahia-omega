@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="350" viewBox="0 0 1000 350" role="img" aria-labelledby="t d">
+<title id="t">Bahía Omega: un puente entre ciudad y bloques</title><desc id="d">Ilustración original de un barrio y un bosque voxel unidos por un arco. No es captura de juego.</desc>
+<defs><linearGradient id="sky" y2="1" x2="1"><stop stop-color="#1d2843"/><stop offset=".52" stop-color="#5b5577"/><stop offset="1" stop-color="#ba725c"/></linearGradient><linearGradient id="door"><stop stop-color="#5d719c"/><stop offset="1" stop-color="#afd1d2"/></linearGradient></defs>
+<rect width="1000" height="350" rx="20" fill="#131921"/>
+<path d="M20 19H980V268H20z" fill="url(#sky)"/><circle cx="772" cy="113" r="62" fill="#ebae83"/>
+<path d="M20 230 110 186 240 199 350 159 497 237 576 224 661 176 715 198 810 158 980 198V268H20z" fill="#384359"/>
+<path d="M20 218h470v50H20z" fill="#3a404c"/><path d="M35 245h455" stroke="#ddbc81" stroke-width="3" stroke-dasharray="28 24"/>
+<path d="M41 198v-50l53-33 53 33v78H41zm100 6v-61l61-35 58 35v83H141zm121-26v-44l57-42 58 42v92H262z" fill="#253346" stroke="#88919a" stroke-width="2"/>
+<path d="M57 171h31v28H57zm54 0h21v28h-21zm59-6h33v32h-33zm48 0h29v32h-29zm71-9h36v37h-36zm51 1h19v36h-19z" fill="#dfb078"/>
+<path d="M541 230h55v-18h49v-15h69v14h66v-29h79v22h47v-16h74v80H541z" fill="#567158"/>
+<path d="M588 215v-50h13v-15h42v-17h45v17h29v29h-41v17h-26v21zm221-17v-37h23v-11h39v-17h32v17h26v32h-32v19z" fill="#324c43"/>
+<path d="M647 176h16v62h-16zm214-15h14v67h-14z" fill="#5d4a3e"/>
+<path d="M440 262V136h112v126h-22V160h-67v102z" fill="#77696e" stroke="#b49e8c" stroke-width="3"/><path d="M463 160h67v101h-67z" fill="url(#door)"/><path d="M470 235l24-48h25l-18 48z" fill="#d6efdf" opacity=".35"/>
+<g font-family="sans-serif"><text x="41" y="66" fill="#f7e6c1" font-size="42" font-weight="bold" letter-spacing="3">BAHÍA OMEGA</text><text x="44" y="88" fill="#cdddee" font-size="14" letter-spacing="3">CRUCE JUGABLE</text><text x="42" y="315" fill="#f3e1bb" font-size="17">MINERÍA URBANA</text><text x="369" y="315" fill="#f3e1bb" font-size="17">INVENTARIO COMPARTIDO</text><text x="771" y="315" fill="#f3e1bb" font-size="17">MUNDO DE BLOQUES</text><path d="M236 309h106m268 0h132" stroke="#49576b" stroke-width="2"/></g>
+</svg>

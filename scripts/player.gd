@@ -6,6 +6,7 @@ extends CharacterBody3D
 
 const PedAnimatorScript := preload("res://scripts/ped_animator.gd")
 const VoxelProfile := preload("res://scripts/kit/voxel_profile.gd")
+const VoxelSkinAtlas := preload("res://scripts/kit/voxel_skin_atlas.gd")
 const VoxelAvatar := preload("res://scripts/kit/voxel_avatar.gd")
 const ElytraFlight := preload("res://scripts/kit/elytra_flight.gd")
 
@@ -207,7 +208,7 @@ func set_voxel_avatar(active: bool, persist: bool = true) -> void:
 		if _voxel_actor == null:
 			_voxel_actor = VoxelAvatar.new()
 			body_root.add_child(_voxel_actor)
-		_voxel_actor.setup(_voxel_skin)
+		_voxel_actor.setup(_voxel_skin, VoxelSkinAtlas.read_skin() if _voxel_skin == 0 else null)
 	if is_instance_valid(_voxel_actor):
 		_voxel_actor.visible = active
 	ped_holder.visible = not active
@@ -267,7 +268,7 @@ func _boost_elytra() -> void:
 
 func current_skin_name() -> String:
 	if _voxel_mode:
-		return "VOXEL %02d" % (_voxel_skin + 1)
+		return _voxel_actor.skin_name() if is_instance_valid(_voxel_actor) else "Avatar voxel"
 	if skins.is_empty():
 		return "FAM1"
 	return skins[skin_idx % skins.size()].to_upper()
@@ -448,7 +449,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 				elif _voxel_mode and is_instance_valid(_voxel_actor):
 					_voxel_skin = posmod(_voxel_skin + 1, VoxelProfile.SKINS)
 					VoxelProfile.set_skin(_voxel_skin)
-					_voxel_actor.setup(_voxel_skin)
+					_voxel_actor.setup(_voxel_skin, VoxelSkinAtlas.read_skin() if _voxel_skin == 0 else null)
 					if game != null:
 						game.toast(current_skin_name())
 				else:

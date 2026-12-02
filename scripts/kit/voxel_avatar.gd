@@ -3,9 +3,10 @@ extends Node3D
 ## retains its collision body, weapons, vehicle and flight physics.
 ## Facing convention is local +Z, matching Player.body_root.
 
+const SkinAtlas := preload("res://scripts/kit/voxel_skin_atlas.gd")
 const SKINS := [
-	["Marea", "#ab7659", "#3a302b", "#417b87", "#334c59", "#b3aaa0"],
-	["Cedro", "#dfb497", "#54433b", "#678358", "#454750", "#ae9e75"],
+	["Medianoche azul", "#ae7859", "#2e5797", "#323d58", "#313444", "#d1d5df"],
+	["Terracota", "#d7ab8b", "#382621", "#a05245", "#383641", "#f1c697"],
 	["Maqui", "#6e4938", "#302829", "#716184", "#444055", "#bcb0bb"],
 	["Cobre", "#c18d65", "#5e3f31", "#947047", "#465453", "#a9a29b"],
 	["Pizarra", "#8a5a48", "#372f32", "#567089", "#3c4357", "#c49a70"],
@@ -35,8 +36,10 @@ var _speed_blend: float = 0.0
 var _glide_blend: float = 0.0
 var _breathe: float = 0.0
 var right_hand_socket: Node3D
+var _local_skin: ImageTexture
 
-func setup(skin_index: int) -> void:
+func setup(skin_index: int, local_skin: ImageTexture = null) -> void:
+	_local_skin = local_skin
 	_skin = posmod(skin_index, SKINS.size())
 	if is_instance_valid(_rig):
 		remove_child(_rig)
@@ -55,6 +58,11 @@ func setup(skin_index: int) -> void:
 	_right_ankle = _pivot(_right_knee, Vector3(0.0, -0.296, 0.015), "Ankle")
 	right_hand_socket = _pivot(_right_elbow, Vector3(0, -0.267, 0.065), "RightHandSocket")
 
+	if _local_skin != null:
+		_build_atlas()
+		_reset_pose()
+		return
+	_head.scale = Vector3(1.12, 1.09, 1.12)
 	# Urban windbreaker: tapered lower torso, raised collar, stitched panels.
 	_box(_rig, Vector3(0.414, 0.446, 0.243), Vector3(0, 1.173, 0.0) - PILOT_PIVOT, "shirt")
 	_box(_rig, Vector3(0.389, 0.239, 0.229), Vector3(0, 0.832, 0.0) - PILOT_PIVOT, "shirt")
@@ -63,6 +71,11 @@ func setup(skin_index: int) -> void:
 	_box(_rig, Vector3(0.330, 0.223, 0.131), Vector3(0, 1.300, -0.147) - PILOT_PIVOT, "collar")
 	_box(_rig, Vector3(0.270, 0.208, 0.064), Vector3(0, 1.215, -0.210) - PILOT_PIVOT, "harness")
 	_front_panel(_rig, Vector2(0.389, 0.522), Vector3(0, 1.109, 0.123) - PILOT_PIVOT, "jacket", "TailoredFront")
+	if _skin == 0:
+		for side in [-1.0, 1.0]:
+			_box(_rig, Vector3(.026,.103,.022), Vector3(side * .064,1.326,.130) - PILOT_PIVOT, "silver")
+		_box(_rig, Vector3(.127,.024,.026), Vector3(0,1.277,.135) - PILOT_PIVOT, "silver")
+		_box(_rig, Vector3(.034,.035,.029), Vector3(0,1.257,.136) - PILOT_PIVOT, "silver")
 
 	# Staggered hair and cheeks keep the voxel silhouette without a flat cube face.
 	_box(_head, Vector3(0.344, 0.310, 0.309), Vector3(0, 0.167, 0.0), "skin")
@@ -93,14 +106,33 @@ func setup(skin_index: int) -> void:
 	for ankle in [_left_ankle, _right_ankle]:
 		_box(ankle, Vector3(0.185, 0.084, 0.252), Vector3(0, -0.055, 0.038), "boot")
 		_box(ankle, Vector3(0.191, 0.034, 0.256), Vector3(0, -0.081, 0.038), "sole")
+	_reset_pose()
+
+func _reset_pose() -> void:
 	_walk_phase = 0.0
 	_fly_phase = 0.0
 	_speed_blend = 0.0
 	_glide_blend = 0.0
 	_breathe = 0.0
 
+func _build_atlas() -> void:
+	_atlas_pair(_head, Vector3(.402,.388,.385), Vector3(0,.187,0), Vector2i(0,0), Vector2i(32,0), Vector3i(8,8,8))
+	_atlas_pair(_rig, Vector3(.423,.710,.252), Vector3(0,1.07,0) - PILOT_PIVOT, Vector2i(16,16), Vector2i(16,32), Vector3i(8,12,4))
+	_atlas_pair(_right_arm,Vector3(.168,.252,.196),Vector3(0,-.118,0),Vector2i(40,16),Vector2i(40,32),Vector3i(4,12,4),0)
+	_atlas_pair(_right_elbow,Vector3(.156,.298,.18),Vector3(0,-.138,0),Vector2i(40,16),Vector2i(40,32),Vector3i(4,12,4),1)
+	_atlas_pair(_left_arm,Vector3(.168,.252,.196),Vector3(0,-.118,0),Vector2i(32,48),Vector2i(48,48),Vector3i(4,12,4),0)
+	_atlas_pair(_left_elbow,Vector3(.156,.298,.18),Vector3(0,-.138,0),Vector2i(32,48),Vector2i(48,48),Vector3i(4,12,4),1)
+	_atlas_pair(_right_leg,Vector3(.194,.326,.212),Vector3(0,-.141,0),Vector2i(0,16),Vector2i(0,32),Vector3i(4,12,4),0)
+	_atlas_pair(_right_knee,Vector3(.179,.352,.196),Vector3(0,-.174,.008),Vector2i(0,16),Vector2i(0,32),Vector3i(4,12,4),1)
+	_atlas_pair(_left_leg,Vector3(.194,.326,.212),Vector3(0,-.141,0),Vector2i(16,48),Vector2i(0,48),Vector3i(4,12,4),0)
+	_atlas_pair(_left_knee,Vector3(.179,.352,.196),Vector3(0,-.174,.008),Vector2i(16,48),Vector2i(0,48),Vector3i(4,12,4),1)
+
+func _atlas_pair(parent: Node3D, size: Vector3, pos: Vector3, base_uv: Vector2i, top_uv: Vector2i, pixels: Vector3i, segment: int = -1) -> void:
+	SkinAtlas.cover(parent,_local_skin,size,pos,base_uv,pixels,false,segment)
+	SkinAtlas.cover(parent,_local_skin,size + Vector3.ONE * .018,pos,top_uv,pixels,true,segment)
+
 func skin_name() -> String:
-	return SKINS[_skin][0]
+	return "Aspecto local" if _local_skin != null else SKINS[_skin][0]
 
 func animate(delta: float, speed: float, gliding: bool, grounded: bool, crouch: bool) -> void:
 	if not is_instance_valid(_rig):
@@ -186,7 +218,8 @@ static func _material(part: String, idx: int) -> StandardMaterial3D:
 		"pocket": base = Color(row[4]).lightened(0.10)
 		"boot": base = Color(row[4]).darkened(0.32)
 		"sole": base = Color("#726a5e")
-		"harness": base = Color("#3a3833")
+		"harness": base = Color("#2d303c")
+		"silver": base = Color("#adb8cc")
 	var texture := Image.create_empty(32, 32, false, Image.FORMAT_RGB8)
 	for y in 32:
 		for x in 32:
