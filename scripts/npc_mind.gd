@@ -5,10 +5,12 @@ extends Node
 ## emotions, episodic memory, grudges, gossip, daily sidewalk routines, speech bubbles,
 ## and interactive social replies (Greet / Taunt / Recruit).
 
-const FIRST_F := ["Lucia", "Carmen", "Sofia", "Marta", "Elena", "Paula", "Valeria", "Camila", "Rosa", "Alba", "Kendra", "Denise"]
-const FIRST_M := ["Diego", "Marcos", "Javier", "Darnell", "Andres", "Hector", "Malik", "Raul", "Tomas", "Mateo", "Bruno", "Cesar"]
-const LAST := ["Rivas", "Ortega", "Johnson", "Navarro", "Mendez", "Salas", "Vega", "Woods", "Soto", "Pardo", "Ibarra", "Brooks"]
-const JOBS := ["cajero", "mensajero", "estudiante", "mecanico", "camarero", "barbero", "electricista", "diseñador", "taxista", "cocinero", "vendedor", "musico callejero"]
+const DIALOGUE := preload("res://scripts/npc_dialogue_es_cl.gd")
+
+const FIRST_F := ["Lucía", "Carmen", "Sofía", "Marta", "Elena", "Paula", "Valeria", "Camila", "Rosa", "Alba", "Kendra", "Denise"]
+const FIRST_M := ["Diego", "Marcos", "Javier", "Darnell", "Andrés", "Héctor", "Malik", "Raúl", "Tomás", "Mateo", "Bruno", "César"]
+const LAST := ["Rivas", "Ortega", "Johnson", "Navarro", "Méndez", "Salas", "Vega", "Woods", "Soto", "Pardo", "Ibarra", "Brooks"]
+const JOBS := ["cajero", "mensajero", "estudiante", "mecánico", "garzón", "barbero", "electricista", "diseñador", "taxista", "cocinero", "vendedor", "músico callejero"]
 
 var mob: Mob
 var game: Node
@@ -107,6 +109,8 @@ func _ready() -> void:
 	speech.modulate = Color(1.0, 0.98, 0.92)
 	speech.outline_modulate = Color(0.02, 0.03, 0.05, 0.92)
 	speech.no_depth_test = true
+	speech.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	speech.width = 590
 	speech.position = Vector3(0, float(mob.look.get("height", 1.75)) + 0.35, 0)
 	speech.visible = false
 	mob.add_child(speech)
@@ -131,58 +135,56 @@ func update(delta: float) -> void:
 		var now: float = Time.get_ticks_msec() / 1000.0
 		memories = memories.filter(func(m): return now - float(m["time"]) < 300.0)
 
-func say(text: String, dur: float = 3.2) -> void:
-	if text == _last_line and speech_t > 0.0:
+func say(text: String, dur: float = 3.2, priority: bool = false) -> void:
+	if text.is_empty() or speech == null or (text == _last_line and speech_t > 0.0):
 		return
 	_last_line = text
 	speech.text = text
-	speech_t = dur
+	# Let longer lines remain legible even when the system has no Spanish voice.
+	speech_t = maxf(dur, 1.4 + text.length() * 0.047)
 	var p: Node3D = game.player
-	speech.visible = p != null and mob.global_position.distance_to(p.global_position) < 24.0
-	if p != null and mob.global_position.distance_to(p.global_position) < 9.0 and not DisplayServer.tts_is_speaking():
-		var voices: PackedStringArray = DisplayServer.tts_get_voices_for_language("es")
-		if voices.is_empty():
-			voices = DisplayServer.tts_get_voices_for_language("en")
-		if not voices.is_empty():
-			DisplayServer.tts_speak(text, voices[0], 70, randf_range(0.8, 1.3), 0.9)
+	var distance := mob.global_position.distance_to(p.global_position) if is_instance_valid(p) else INF
+	speech.visible = distance < 24.0
+	if distance < 9.0 and mob.kind != Mob.Kind.DOG:
+		DIALOGUE.speak(text, 75, 1.0, 0.96, priority, game)
 
 func on_player_greet() -> void:
 	opinion_player = clampf(opinion_player + 0.25, -1.0, 1.0)
 	emo["joy"] = clampf(float(emo["joy"]) + 0.25, 0.0, 1.0)
 	if opinion_player < -0.2:
-		say(line("greet_cold"), 3.0)
+		say(line("greet_cold"), 3.0, true)
 	elif mob.kind == Mob.Kind.GROVE:
-		say(line("grove_greet"), 3.2)
+		say(line("grove_greet"), 3.2, true)
 	else:
-		say(line("greet_pos"), 3.0)
+		say(line("greet_pos"), 3.0, true)
 
 func on_player_tip() -> void:
 	opinion_player = clampf(opinion_player + 0.65, -1.0, 1.0)
 	emo["joy"] = 0.95
 	emo["fear"] = 0.0
-	say(line("tip_thanks"), 3.5)
+	say(line("tip_thanks"), 3.5, true)
 
 func on_player_taunt() -> void:
 	opinion_player = clampf(opinion_player - 0.55, -1.0, 1.0)
 	emo["anger"] = clampf(float(emo["anger"]) + 0.65, 0.0, 1.0)
 	emo["stress"] = clampf(float(emo["stress"]) + 0.45, 0.0, 1.0)
 	if float(traits.get("courage", 0.5)) > 0.60 or mob.is_gang() or mob.kind == Mob.Kind.COP:
-		say(line("angry"), 3.2)
+		say(line("angry"), 3.2, true)
 	else:
 		emo["fear"] = clampf(float(emo["fear"]) + 0.6, 0.0, 1.0)
-		say(line("hands"), 3.0)
+		say(line("hands"), 3.0, true)
 
 func mood() -> String:
 	if float(emo["fear"]) > 0.55: return "aterrorizado"
 	if float(emo["anger"]) > 0.55: return "furioso"
 	if float(emo["stress"]) > 0.5: return "estresado"
-	if float(emo["joy"]) > 0.6: return "euforico"
+	if float(emo["joy"]) > 0.6: return "eufórico"
 	if float(emo["joy"]) > 0.3: return "tranquilo"
 	return "distraido"
 
 func opinion_text() -> String:
 	if opinion_player < -0.55: return "hostil"
-	if opinion_player < -0.2: return "desconfia de ti"
+	if opinion_player < -0.2: return "desconfía de ti"
 	if opinion_player > 0.45: return "aliado"
 	if opinion_player > 0.2: return "amigable"
 	return "neutral"
@@ -203,11 +205,11 @@ func _make_thought() -> String:
 			MobBrain.S.PHONE: return "Llamando al 911 por lo que acaba de pasar"
 			MobBrain.S.FOLLOW: return "Cubriendo las espaldas en Grove Street"
 			MobBrain.S.FIGHT: return "Defendiendo el territorio"
-	if float(emo["fear"]) > 0.5: return "Tengo que salir de aqui ya!"
-	if float(emo["anger"]) > 0.5: return "Esto no se va a quedar asi"
+	if float(emo["fear"]) > 0.5: return "¡Tengo que salir de aquí!"
+	if float(emo["anger"]) > 0.5: return "Esto no se va a quedar así"
 	match activity:
 		"casa": return "Volviendo a casa en Los Santos"
-		"cafe": return "Buscando un cafe rapido"
+		"cafe": return "Buscando un café rápido"
 		"trabajo": return "De camino al turno (%s)" % job
 		"comida": return "Buscando algo en Cluckin' Bell"
 		"tienda": return "Echando un vistazo por el barrio"
@@ -289,34 +291,4 @@ func clear_route() -> void:
 	path_i = 0
 
 func line(ctx: String) -> String:
-	var pick := func(arr: Array) -> String: return str(arr[randi() % arr.size()])
-	match ctx:
-		"greet": return pick.call(["Que pasa!", "Ey, como va todo?", "Buenas tardes!", "Todo bien por el barrio?"])
-		"greet_pos": return pick.call(["Todo genial, cuidate!", "Ey, respeto!", "Buen dia por Los Santos!"])
-		"greet_cold": return pick.call(["Sigue caminando.", "No quiero problemas contigo.", "Dejame en paz."])
-		"grove_greet": return pick.call(["Grove Street de por vida!", "Todo limpio en el barrio, bro!", "Pulsa Y si necesitas respaldo!"])
-		"recruit": return pick.call(["Contigo hasta el final, bro!", "Grove Street al frente! Te cubro!", "Vamos a limpiar las calles!"])
-		"chat":
-			var pool := ["Viste el atardecer hoy en Los Santos?", "Los Ballas andan inquietos.", "Todo esta carisimo en Downtown.", "Escuche sirenas hacia Idlewood.", "Ese coche deportivo suena brutal.", "Este barrio nunca duerme."]
-			if mob.kind == Mob.Kind.COP:
-				pool = ["Central, sector Ganton despejado.", "Mantengan la calma en la via publica."]
-			return str(pool[randi() % pool.size()])
-		"gossip": return pick.call(["Oiste lo del tiroteo hace un rato?", "Dicen que alguien anda armado en Ganton.", "Mucho cuidado por esta calle."])
-		"panic": return pick.call(["Corran! Disparos!", "Dios mio, saquenme de aqui!", "Auxilio!", "Al suelo!"])
-		"phone": return pick.call(["911? Hay disparos en Ganton!", "Policia, vengan rapido!", "Hay un sujeto armado aqui!"])
-		"film": return pick.call(["Esto se va a hacer viral!", "Grabando todo en 4K!", "No puedo creer lo que pasa aqui!", "Subiendo esto a redes ahora mismo!"])
-		"admire_car": return pick.call(["Tremendo maquinon!", "Dejame sacarle foto a ese superdeportivo!", "Brutal ese auto en Grove Street!", "Eso vale una fortuna!"])
-		"cancel_911": return pick.call(["Vale, vale, colgue! No llame!", "Tranquilo, guardo el movil!", "Por favor, no dispares, ya colgue!"])
-		"tip_thanks": return pick.call(["Gracias bro! Eres una leyenda!", "En serio $50? Que grande!", "Respeto total en Los Santos!"])
-		"dodge_car": return pick.call(["Cuidado, loco!", "Fijate donde manejas!", "Casi me atropellas!"])
-		"hands": return pick.call(["No dispares! Me rindo!", "Tranquilo, no quiero problemas!", "Manos arriba, por favor!"])
-		"recognize": return pick.call(["Es el del tiroteo!", "Llamen a la policia, es el!", "Alejate de mi!"])
-		"cop_warn": return pick.call(["Alto! Policia de Los Santos!", "Suelte el arma inmediatamente!", "LSPD! Esta rodeado!"])
-		"cop_inspect": return pick.call(["Central, revisando reporte 911.", "Verificando la escena.", "Que paso aqui?"])
-		"gang": return pick.call(["Este barrio es nuestro!", "A por ellos!", "Fuego!", "Ballas fuera de aqui!"])
-		"thief": return pick.call(["Dame todo!", "No me atraparan!", "A correr!"])
-		"party": return pick.call(["Sube la musica!", "Fiesta en Grove Street!", "Asi se vive en Los Santos!"])
-		"hit": return pick.call(["Oye! Que te pasa?!", "Ay! Por que me golpeas?!", "Estas loco!"])
-		"angry": return pick.call(["Me las vas a pagar!", "Elegiste al tipo equivocado!", "Ahora veras!"])
-		"shop": return pick.call(["Solo mirando, gracias.", "Me llevo esto."])
-	return "..."
+	return DIALOGUE.line_for(ctx, mob.kind == Mob.Kind.COP)

@@ -23,6 +23,23 @@ const FACTION_MODELS := {
 }
 
 const FEMALE_MODELS := ["bfyri", "hfyst", "hmyst"]
+# Extra archetypes are only taken if their exact skinned asset exists locally.
+const EXTRA_MODELS := {
+	Kind.CIVIL: ["bmybe", "wmybe", "hmybe", "bfybe", "hfybe", "wfybe", "bmybu", "wmybu", "hmybu", "bfybu", "hfybu", "wfybu", "wfypro", "swfyri", "swmyri", "bmybar", "swmotr1", "swmotr2"],
+	Kind.COP: ["lvpd1", "lapdm1", "sheriff", "swat"],
+	Kind.DANCER: ["vbfycrp", "vbfyst2", "vwfywa2", "wfybe", "bfybe", "hfybe"],
+	Kind.THIEF: ["bmypol1", "wmycr", "hmycm", "bmycr"],
+}
+const STREET_WARDROBE := [
+	["#344b65", "#34302c", "#7e756b"], ["#61715c", "#272d33", "#443b34"],
+	["#924b3d", "#373740", "#56524b"], ["#a48758", "#293746", "#3f362d"],
+	["#5b6270", "#645746", "#373638"], ["#d1c4a5", "#2d4f48", "#67533e"],
+	["#4d6366", "#464345", "#47403d"], ["#806777", "#4a4e5a", "#756757"],
+	["#5a5141", "#2e414f", "#473e36"], ["#a8aba1", "#4b4644", "#453d39"],
+	["#67505a", "#3f454a", "#6e655a"], ["#43594e", "#5b534a", "#454440"],
+]
+static var _model_candidates_cache: Dictionary = {}
+
 
 const FACTION_COLOR := {
 	Kind.GROVE:   Color(0.18, 0.85, 0.30),
@@ -93,7 +110,7 @@ func is_rival_of(other_kind: int) -> bool:
 
 func _ready() -> void:
 	collision_layer = 16
-	collision_mask = 1
+	collision_mask = 1 | 4
 	floor_snap_length = 0.45
 	floor_max_angle = deg_to_rad(52)
 	add_to_group("creature")
@@ -121,9 +138,12 @@ func _ready() -> void:
 		look = {"female": false, "height": 0.9}
 		_build_dog(rng)
 	else:
-		var mlist: Array = FACTION_MODELS.get(kind, FACTION_MODELS[Kind.CIVIL])
-		model_name = str(mlist[rng.randi() % mlist.size()])
-		var is_fem: bool = model_name in FEMALE_MODELS
+		var mlist := available_model_names(kind, assets)
+		# Alternate local, skinned citizens with a bounded street wardrobe that
+		# varies haircut, skin tone, cloth, and body. Factions keep their uniform.
+		var procedural := mlist.is_empty() or ((kind == Kind.CIVIL or kind == Kind.DANCER) and rng.randf() < 0.28)
+		model_name = "" if procedural else _pick_urban_model(mlist, rng)
+		var is_fem: bool = model_name in FEMALE_MODELS or model_name.begins_with("wfy") or model_name.begins_with("bfy") or model_name.begins_with("hfy") or model_name.begins_with("swfy") or model_name.begins_with("vbfy") or model_name.begins_with("vwfy")
 		var h_scale: float = rng.randf_range(0.95, 1.05)
 		var b_scale: float = rng.randf_range(0.95, 1.05)
 		look = {"female": is_fem, "height": 1.75 * h_scale}
@@ -149,8 +169,11 @@ func _ready() -> void:
 		body_root.add_child(ped_holder)
 
 		var built: Dictionary = {}   # peds reales con piel (modelos y texturas de gamedata/sa); si faltan, Humanoid
-		if assets != null:
+		if assets != null and not model_name.is_empty():
 			built = assets.create_skinned_ped(model_name)
+			if not built.is_empty() and built.get("skeleton") == null:
+				(built["root"] as Node).free()
+				built.clear()
 		if not built.is_empty():
 			var ped_node: Node3D = built["root"]
 			ped_node.scale = Vector3(b_scale, h_scale, b_scale)
@@ -161,15 +184,15 @@ func _ready() -> void:
 				var hand_att := BoneAttachment3D.new()
 				hand_att.bone_name = "b_6"
 				skel.add_child(hand_att)
-				# Glowing 3D smartphone for GTA 6 witness/filming/calling states
+				# Small, softly lit display for witness/filming/calling states
 				phone_node = MeshInstance3D.new()
 				var pbm := BoxMesh.new()
 				pbm.size = Vector3(0.08, 0.15, 0.02)
 				var pmat := StandardMaterial3D.new()
-				pmat.albedo_color = Color(0.55, 0.88, 1.0)
+				pmat.albedo_color = Color(0.23, 0.26, 0.29)
 				pmat.emission_enabled = true
-				pmat.emission = Color(0.45, 0.82, 1.0)
-				pmat.emission_energy_multiplier = 2.2
+				pmat.emission = Color(0.31, 0.36, 0.42)
+				pmat.emission_energy_multiplier = 0.30
 				pbm.material = pmat
 				phone_node.mesh = pbm
 				phone_node.position = Vector3(0.02, -0.22, -0.05)
@@ -187,7 +210,9 @@ func _ready() -> void:
 						gun_node.visible = false
 						hand_att.add_child(gun_node)
 		else:
-			look = Humanoid.random_look(kind)
+			look = _street_look(kind, rng)
+			cap.height = float(look["height"])
+			cs.position.y = cap.height * 0.5
 			human = Humanoid.new()
 			body_root.add_child(human)
 			human.build_from(look)
@@ -198,6 +223,51 @@ func _ready() -> void:
 	cs.shape = cap
 	add_child(cs)
 	attach_brain()
+
+static func available_model_names(role: int, assets: SAAssets) -> PackedStringArray:
+	if assets == null:
+		return PackedStringArray()
+	var key := "%s:%d" % [assets.data_dir, role]
+	if _model_candidates_cache.has(key):
+		return _model_candidates_cache[key]
+	var base: Array = FACTION_MODELS.get(role, FACTION_MODELS[Kind.CIVIL]).duplicate()
+	base.append_array(EXTRA_MODELS.get(role, []))
+	var valid := PackedStringArray()
+	for name in base:
+		if not valid.has(name) and FileAccess.file_exists(assets.data_dir.path_join("models/ped_%s.json" % name)):
+			valid.append(name)
+	_model_candidates_cache[key] = valid
+	return valid
+
+func _pick_urban_model(candidates: PackedStringArray, rng: RandomNumberGenerator) -> String:
+	var usage: Dictionary = {}
+	for n in get_tree().get_nodes_in_group("mob"):
+		if n != self and n is Mob and not n.dead_flag() and not n.model_name.is_empty():
+			usage[n.model_name] = int(usage.get(n.model_name, 0)) + 1
+	var choices := PackedStringArray()
+	var min_used := 1 << 24
+	for name in candidates:
+		var count: int = int(usage.get(name, 0))
+		if count < min_used:
+			min_used = count
+			choices.clear()
+		if count == min_used:
+			choices.append(name)
+	return choices[rng.randi_range(0, choices.size() - 1)] if not choices.is_empty() else ""
+
+static func _street_look(role: int, rng: RandomNumberGenerator) -> Dictionary:
+	var result := Humanoid.random_look(role)
+	if role in [Kind.CIVIL, Kind.DANCER, Kind.THIEF]:
+		var outfit: Array = STREET_WARDROBE[rng.randi_range(0, STREET_WARDROBE.size() - 1)]
+		result["top"] = Color(outfit[0])
+		result["bottom"] = Color(outfit[1])
+		result["shoes"] = Color(outfit[2])
+		result["hat_color"] = Color(outfit[1]).lightened(0.1)
+		result["glasses"] = rng.randf() < 0.15
+		if role == Kind.THIEF:
+			result["top"] = result["top"].darkened(0.32)
+			result["bottom"] = result["bottom"].darkened(0.30)
+	return result
 
 func _build_dog(rng: RandomNumberGenerator) -> void:
 	var furs: Array[Color] = [Color(0.55, 0.38, 0.2), Color(0.18, 0.16, 0.14), Color(0.88, 0.82, 0.72)]
@@ -241,23 +311,71 @@ func attach_brain() -> void:
 	add_child(brain)
 	set_physics_process(false)
 
-func shoot_target(tgt: Node3D) -> void:
-	if _dead or tgt == null or not is_instance_valid(tgt):
-		return
+func _combat_target(tgt: Node3D) -> Node3D:
+	if tgt is Player and is_instance_valid((tgt as Player).car):
+		return (tgt as Player).car
+	return tgt
+
+func _combat_ray(from: Vector3, to: Vector3) -> Dictionary:
+	var q := PhysicsRayQueryParameters3D.create(from, to, 1 | 4 | 8 | 16, [get_rid()])
+	q.hit_from_inside = true
+	return get_world_3d().direct_space_state.intersect_ray(q)
+
+func strike_target(tgt: Node3D, reach: float) -> bool:
+	if _dead or not is_instance_valid(tgt):
+		return false
+	var body := _combat_target(tgt)
+	var offset := body.global_position - global_position
+	if absf(offset.y) > 1.1 or Vector2(offset.x, offset.z).length() > reach:
+		return false
+	var from := global_position + Vector3.UP * 0.95
+	var to := body.global_position + Vector3.UP * 0.95
+	var hit := _combat_ray(from, to)
+	if not hit.is_empty() and hit["collider"] != body:
+		return false
+	var dir := offset.normalized()
+	if body is Player:
+		(body as Player).damage(9.0, dir)
+	elif body is Mob and body != self:
+		(body as Mob).damage(10.0, dir * 2.0, self)
+	elif body is Car:
+		(body as Car).damage(5.0)
+	else:
+		return false
+	return true
+
+func shoot_target(tgt: Node3D) -> bool:
+	if _dead or not is_instance_valid(tgt):
+		return false
+	var body := _combat_target(tgt)
+	var from := global_position + Vector3(0, 1.33, 0)
+	var center := body.global_position + Vector3.UP * (0.45 if body is Car else 1.10)
+	var offset := center - from
+	if offset.length_squared() < 0.04:
+		return false
+	var direct := _combat_ray(from, center)
+	if not direct.is_empty() and direct["collider"] != body:
+		return false
 	if animator != null:
 		animator.trigger_recoil()
-	var from := global_position + Vector3(0, 1.42, 0)
-	var to := tgt.global_position + Vector3(0, 1.0, 0) + Vector3(randf_range(-0.85, 0.85), randf_range(-0.45, 0.45), randf_range(-0.85, 0.85))
-	var q := PhysicsRayQueryParameters3D.create(from, from + (to - from).normalized() * 44.0, 1 | 4 | 16, [get_rid()])
-	var hit := get_world_3d().direct_space_state.intersect_ray(q)
-	var end := to
+	# Most shots should connect at close range, but there is still room to
+	# evade as distance increases. Spread is perpendicular to the aim line.
+	var direction := offset.normalized()
+	var right := direction.cross(Vector3.UP).normalized()
+	var spread: float = clampf(offset.length() * 0.014, 0.07, 0.44)
+	var to := center + right * randf_range(-spread, spread) + Vector3.UP * randf_range(-spread, spread) * 0.52
+	var shot := (to - from).normalized()
+	var hit := _combat_ray(from, from + shot * 44.0)
+	var end := from + shot * 44.0
 	if not hit.is_empty():
 		end = hit["position"]
 		var c = hit["collider"]
 		if c is Mob and c != self:
-			(c as Mob).damage(15.0, (to - from).normalized() * 3.0)
+			(c as Mob).damage(15.0, shot * 3.0, self)
 		elif c is Player:
-			(c as Player).damage(7.0, (to - from).normalized())
+			(c as Player).damage(7.0, shot)
+		elif c is Car:
+			(c as Car).damage(8.0)
 	if game != null:
 		game.tracer(from, end, Color(1.0, 0.82, 0.32))
 		if game.has_method("play_sfx"):
@@ -265,6 +383,7 @@ func shoot_target(tgt: Node3D) -> void:
 			if pl != null and pl.global_position.distance_to(global_position) < 48.0:
 				game.play_sfx("smg" if weapon_name == "micro_uzi" else "pistol", -12.0, randf_range(0.90, 1.12))
 		game.broadcast_crime(global_position, 1, self)
+	return true
 
 func panic(from: Vector3, dur: float = 6.5) -> void:
 	if kind == Kind.COP or _dead:
@@ -285,7 +404,7 @@ func on_explosion(center: Vector3, radius: float, power: float) -> void:
 func hit_by_vehicle(vel: Vector3, _car: Node) -> void:
 	damage(vel.length() * 9.5, vel * 1.15 + Vector3(0, vel.length() * 0.35, 0))
 
-func damage(amount: float, impulse: Vector3 = Vector3.ZERO) -> void:
+func damage(amount: float, impulse: Vector3 = Vector3.ZERO, source: Node3D = null) -> void:
 	if _dead:
 		return
 	health -= amount
@@ -307,7 +426,7 @@ func damage(amount: float, impulse: Vector3 = Vector3.ZERO) -> void:
 		if brain.state == MobBrain.S.PHONE:
 			brain.state = MobBrain.S.FLEE
 			brain.t = 7.0
-	var attacker: Node3D = game.player if (game != null and game.player_hostile_recent()) else null
+	var attacker: Node3D = source if is_instance_valid(source) else (game.player if game != null and game.has_method("player_hostile_recent") and game.player_hostile_recent() else null)
 	if mind != null and health > 0.0:
 		mind.hurt_by(attacker)
 		mind.say(mind.line("hit" if not is_gang() and kind != Kind.COP else "angry"), 2.5)

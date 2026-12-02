@@ -2,3 +2,5 @@ gamedata/
 build/
 .godot/
 *.import
+
+/mcpy_sample/
