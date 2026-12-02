@@ -221,6 +221,14 @@ func set_voxel_avatar(active: bool, persist: bool = true) -> void:
 	if persist:
 		VoxelProfile.set_avatar(active)
 
+func sync_voxel_skin_from_profile() -> void:
+	if not _voxel_mode or not is_instance_valid(_voxel_actor):
+		return
+	var index := VoxelProfile.current_skin()
+	if _voxel_skin != index:
+		_voxel_skin = index
+		_voxel_actor.setup(index, VoxelSkinAtlas.read_skin() if index == 0 else null)
+
 func _voxel_launch() -> bool:
 	if not _voxel_mode or not is_on_floor() or elytra.active:
 		return false

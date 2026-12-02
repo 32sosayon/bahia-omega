@@ -256,6 +256,9 @@ func enter() -> void:
 	if _container == null:
 		_build()
 	_selection = Profile.block_index()
+	if _realm_use_voxel and is_instance_valid(_realm_voxel):
+		var skin := Profile.current_skin()
+		_realm_voxel.setup(skin, SkinAtlas.read_skin() if skin == 0 else null)
 	inside = true
 	_previous_pause = get_tree().paused
 	_previous_mouse = Input.mouse_mode
@@ -288,6 +291,8 @@ func leave() -> void:
 	hide()
 	_container.process_mode = Node.PROCESS_MODE_DISABLED
 	get_tree().paused = _previous_pause
+	if is_instance_valid(city.player):
+		city.player.sync_voxel_skin_from_profile()
 	Input.mouse_mode = _previous_mouse
 
 func _input(event: InputEvent) -> void:
@@ -352,7 +357,10 @@ func _input(event: InputEvent) -> void:
 			KEY_E:
 				_interact_pending = _controls_captured()
 			KEY_K:
-				_toggle_realm_avatar()
+				if event.shift_pressed:
+					_next_realm_skin()
+				else:
+					_toggle_realm_avatar()
 			KEY_V:
 				_third_person = not _third_person
 				_refresh()
@@ -525,6 +533,18 @@ func _toggle_realm_avatar() -> void:
 		_realm_voxel.setup(skin, SkinAtlas.read_skin() if skin == 0 else null)
 	_notify(_realm_voxel.skin_name() if _realm_use_voxel else "Personaje de la ciudad")
 	_follow_avatar_visibility(_third_person and _eye.global_position.distance_to(_avatar_eye()) > 1.05)
+
+func _next_realm_skin() -> void:
+	if _is_driving():
+		_notify("Bájate del buggy para cambiar el aspecto.")
+		return
+	if not _realm_use_voxel:
+		_toggle_realm_avatar()
+		return
+	var skin := posmod(Profile.current_skin() + 1, Profile.SKINS)
+	Profile.set_skin(skin)
+	_realm_voxel.setup(skin, SkinAtlas.read_skin() if skin == 0 else null)
+	_notify(_realm_voxel.skin_name())
 
 func _follow_avatar_visibility(show_avatar: bool) -> void:
 	_city_avatar.visible = show_avatar and not _realm_use_voxel

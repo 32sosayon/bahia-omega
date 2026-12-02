@@ -2,7 +2,7 @@ extends RefCounted
 ## One profile shared by the voxel tools and avatar without changing SAMap saves.
 
 const PATH := "user://voxel_profile.cfg"
-const SKINS := 6
+const SKINS := 9
 static var _loaded := false
 static var _skin := 0
 static var _avatar := false

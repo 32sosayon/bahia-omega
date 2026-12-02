@@ -11,6 +11,9 @@ const SKINS := [
 	["Cobre", "#c18d65", "#5e3f31", "#947047", "#465453", "#a9a29b"],
 	["Pizarra", "#8a5a48", "#372f32", "#567089", "#3c4357", "#c49a70"],
 	["Caleta", "#e4bfa0", "#61564d", "#a1685d", "#554840", "#a9aaa3"],
+	["ZYON · Calle 32", "#b88361", "#282438", "#26282f", "#292a34", "#caac76"],
+	["Pulso Dembow", "#93604c", "#432c27", "#b78651", "#414447", "#e8d0a4"],
+	["Umbral Ω", "#a67962", "#454977", "#4f4566", "#252539", "#cdc8ee"],
 ]
 const PILOT_PIVOT := Vector3(0.0, 1.38, 0.0)
 
@@ -106,7 +109,48 @@ func setup(skin_index: int, local_skin: ImageTexture = null) -> void:
 	for ankle in [_left_ankle, _right_ankle]:
 		_box(ankle, Vector3(0.185, 0.084, 0.252), Vector3(0, -0.055, 0.038), "boot")
 		_box(ankle, Vector3(0.191, 0.034, 0.256), Vector3(0, -0.081, 0.038), "sole")
+	if _skin >= 6:
+		_build_zyon_details()
 	_reset_pose()
+
+# Channel-inspired originals. Geometry and text are made for this project:
+# no screenshots, faces, brand art, or motifs extracted from third-party games.
+func _build_zyon_details() -> void:
+	match _skin:
+		6:
+			# Tapered streetwear with a colored racing stripe and two necklaces.
+			_head.scale = Vector3(1.05,1.10,1.02)
+			for arm in [_left_arm, _right_arm]:
+				_box(arm, Vector3(.17,.069,.205), Vector3(0,-.068,0), "sage")
+				_box(arm, Vector3(.173,.036,.210), Vector3(0,-.122,0), "wine")
+			for side in [-1.0,1.0]:
+				_box(_rig, Vector3(.017,.116,.018), Vector3(.075*side,1.315,.139) - PILOT_PIVOT, "gold")
+				_box(_rig, Vector3(.018,.143,.018), Vector3(.095*side,1.31,.138) - PILOT_PIVOT, "gold")
+			_box(_rig, Vector3(.15,.020,.020), Vector3(0,1.258,.14) - PILOT_PIVOT, "gold")
+			_box(_rig, Vector3(.192,.021,.020), Vector3(0,1.239,.138) - PILOT_PIVOT, "gold")
+		7:
+			# Producer's headset, stacked pads and clipped belt gear.
+			_head.scale = Vector3(1.10,1.03,1.12)
+			_box(_head, Vector3(.354,.043,.055), Vector3(0,.383,0),"harness")
+			for side in [-1.0,1.0]:
+				_box(_head, Vector3(.073,.174,.155), Vector3(side*.187,.215,0),"harness")
+				_box(_head, Vector3(.025,.107,.102), Vector3(side*.232,.213,0),"sage")
+			_box(_rig, Vector3(.126,.157,.048), Vector3(.109,1.089,.144)-PILOT_PIVOT,"harness")
+			for i in 4:
+				var height := [.035,.067,.051,.089][i] as float
+				_box(_rig, Vector3(.017,height,.012), Vector3(.074+i*.023,1.046+height*.5,.173)-PILOT_PIVOT,"gold")
+			_box(_right_leg, Vector3(.071,.145,.115), Vector3(.115,-.159,.031),"sage")
+		8:
+			# Geometric coat: asymmetric shoulders and etched portal compartment.
+			_head.scale = Vector3(.98,1.11,1.10)
+			_box(_left_arm, Vector3(.222,.119,.233), Vector3(-.024,-.024,0),"orbit")
+			_box(_right_arm, Vector3(.186,.097,.211), Vector3(.018,-.028,0),"wine")
+			_box(_rig, Vector3(.380,.207,.081), Vector3(0,1.188,-.193)-PILOT_PIVOT,"orbit")
+			_box(_rig, Vector3(.033,.373,.029), Vector3(.116,1.131,.139)-PILOT_PIVOT,"gold")
+			_box(_rig, Vector3(.033,.373,.029), Vector3(-.116,1.131,.139)-PILOT_PIVOT,"gold")
+			_box(_rig, Vector3(.231,.030,.030), Vector3(0,1.319,.140)-PILOT_PIVOT,"gold")
+			_box(_rig, Vector3(.184,.025,.030), Vector3(0,.961,.140)-PILOT_PIVOT,"gold")
+			_box(_left_leg, Vector3(.208,.241,.227), Vector3(-.01,-.08,0),"orbit")
 
 func _reset_pose() -> void:
 	_walk_phase = 0.0
@@ -220,6 +264,10 @@ static func _material(part: String, idx: int) -> StandardMaterial3D:
 		"sole": base = Color("#726a5e")
 		"harness": base = Color("#2d303c")
 		"silver": base = Color("#adb8cc")
+		"gold": base = Color("#c3a06b")
+		"sage": base = Color("#7faca5")
+		"wine": base = Color("#813d51")
+		"orbit": base = Color("#65627f")
 	var texture := Image.create_empty(32, 32, false, Image.FORMAT_RGB8)
 	for y in 32:
 		for x in 32:

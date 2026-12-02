@@ -21,3 +21,12 @@ Referencias creativas: [San Andreas con Minecraft](https://www.youtube.com/watch
 - **Medianoche azul** es el estilo original renovado. **K** en la ciudad recorre el vestuario cuando tienes activado el avatar voxel. **K** en MCPY alterna entre el personaje urbano y tu avatar voxel.
 - Para un aspecto propio, usa tu PNG de skin **clásica de Java, 64×64 píxeles**, y guárdalo como `skin.png` en la carpeta de datos de Godot del juego. El primer estilo voxel lee el PNG local con su segunda capa y las articulaciones. No descarga ni comparte el archivo. Las skins de brazos delgados y el formato antiguo 64×32 no están incluidos.
 - [Guía de aspectos personalizados de Minecraft: Java Edition](https://help.minecraft.net/hc/es-es/articles/4408894664461-minecraft-skins-for-java-edition).
+
+### Colección ZYON
+
+Tres personajes jugables originales inspirados en [el canal ZYON](https://www.youtube.com/@32sosayon/videos):
+- **ZYON · Calle 32**: chaqueta deportiva oscura, franjas y doble cadena, inspiradas en el vestuario urbano.
+- **Pulso Dembow**: audífonos, ropa de productor y un medidor de textura dorada, inspirado en el proceso musical.
+- **Umbral Ω**: abrigo de hombros asimétricos y contorno de portal, inspirado en los visuales de realidades cruzadas.
+
+Usa **K** para recorrer los estilos en San Andreas. En MCPY, **K** alterna el modelo urbano y voxel, y **Mayús+K** recorre los estilos voxel. El aspecto elegido se comparte. Son diseños originales, no retratos ni atuendos de marcas o de otros juegos.

@@ -1,5 +1,6 @@
 extends SceneTree
 
+const Profile := preload("res://scripts/kit/voxel_profile.gd")
 const VoxelAvatar := preload("res://scripts/kit/voxel_avatar.gd")
 var failures := 0
 
@@ -18,9 +19,14 @@ func _run() -> void:
 		var texture := (face.material_override as StandardMaterial3D).albedo_texture.get_image()
 		faces[texture.get_data().hex_encode()] = true
 		_check(texture.get_size() == Vector2i(32, 32) and face.position.z > 0.0, "cara pixelada mira hacia +Z")
-	_check(names.size() == 6 and faces.size() == 6 and actor.get_child_count() == 1, "seis estilos originales sin duplicar el esqueleto")
+	_check(names.size() == 9 and faces.size() == 9 and Profile.SKINS == 9 and actor.get_child_count() == 1, "nueve estilos originales sin duplicar el esqueleto")
 	actor.setup(-1)
-	_check(actor.skin_name() == "Caleta", "el índice se ajusta al catálogo en ambos sentidos")
+	_check(actor.skin_name() == "Umbral Ω", "el índice se ajusta al catálogo en ambos sentidos")
+	for index in [6,7,8]:
+		actor.setup(index)
+		var rig := actor.get_node("PilotPivot") as Node3D
+		_check(rig.get_child_count() > 12, "atuendo temático %s añade geometría" % actor.skin_name())
+	actor.setup(5)
 	var pivot := actor.get_node("PilotPivot") as Node3D
 	var head := actor.get_node("PilotPivot/Head") as Node3D
 	var left := actor.get_node("PilotPivot/LeftLeg") as Node3D
