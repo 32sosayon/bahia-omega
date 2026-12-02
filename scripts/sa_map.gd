@@ -10,6 +10,9 @@ extends Node3D
 var DATA_DIR: String = GameData.sa_dir()
 const RADIUS := 1
 const CELL_SIZE := 100.0
+const EDGE_KEEP_MARGIN := 30.0
+const DISTANCE_HYSTERESIS := 16.0
+const MAX_SURFACES_PER_BATCH := 180
 
 ## Geometria acumulada por material. Es un objeto (no un Dictionary) porque en Godot 4.7
 ## los PackedArray guardados en un Dictionary se copian al leerlos y los append_array se pierden.
@@ -28,32 +31,61 @@ var cells: Dictionary = {}         # "gx_gz" -> {node: Node3D, center: Vector3, 
 var available: Dictionary = {}
 var chunks: Dictionary = {}
 var placed: Dictionary = {}
+const PLACED_SAVE := "user://bloques_colocados_v1.json"
+const PLACED_LIMIT := 4096
+var _placed_save_timer: Timer
+var _loading_blocks := false
 var glow_mat := ShaderMaterial.new()
 var _last_key: String = ""
+var _stream_focus: Vector3 = Vector3.ZERO
+var _pending_cells: Dictionary = {}
+var _render_dirty := true
 var _chunk_queue: Array = []       # chunks waiting to build cells incrementally
 var _debris: Array = []
 var visible_cells: int = 0
 var total_cells: int = 0
 var total_objects: int = 0
 
-# Global material batching — merges all visible cells into ONE mesh per unique material.
+# Global material batching groups visible cells by unique material across bounded meshes.
 # Cuts DC from N_cells×M_mats → M_unique_global_mats (SA reuses textures heavily).
 var _cell_geo: Dictionary = {}     # ckey -> {mat_id: {v,n,uv}}
-var _mat_map: Dictionary = {}      # mat_id -> Material
 var _render_mi: MeshInstance3D = null
+var _render_parts: Array[MeshInstance3D] = []
 var _vis_set: Array = []           # last rendered visible ckeys (change detection)
 
 func _init() -> void:
 	assets = SAAssets.new(DATA_DIR)
 
+var local_coast: Node3D
+
 func _ready() -> void:
-	var meta = JSON.parse_string(FileAccess.get_file_as_string(DATA_DIR.path_join("world_meta.json")))
-	if not (meta is Dictionary):
-		push_warning("SAMap: world_meta.json ausente o corrupto, el mapa no se cargara")
-		meta = {}
-	chunk_size = float(meta.get("chunkSize", 200))
-	for k in meta.get("chunks", []):
-		available[str(k)] = true
+	_placed_save_timer = Timer.new()
+	_placed_save_timer.one_shot = true
+	_placed_save_timer.wait_time = 0.7
+	add_child(_placed_save_timer)
+	_placed_save_timer.timeout.connect(save_edits)
+	_load_placed_blocks()
+	var meta_path := DATA_DIR.path_join("world_meta.json")
+	var meta: Variant = null
+	if FileAccess.file_exists(meta_path):
+		var parser := JSON.new()
+		if parser.parse(FileAccess.get_file_as_string(meta_path)) == OK:
+			meta = parser.data
+	if meta is Dictionary:
+		var raw_size: Variant = meta.get("chunkSize", 200)
+		var ids: Variant = meta.get("chunks", [])
+		if (raw_size is float or raw_size is int) and float(raw_size) > 0 and ids is Array:
+			chunk_size = float(raw_size)
+			for k in ids:
+				available[str(k)] = true
+			if available.has("0_0") and FileAccess.file_exists(DATA_DIR.path_join("world_chunks/c_0_0.json")):
+				return
+	available.clear()
+	is_sa = false
+	local_coast = preload("res://scripts/costa_local.gd").new()
+	add_child(local_coast)
+	total_objects = local_coast.build()
+	print("Bahía Omega: modo Costa Violeta autónomo; sin datos externos de San Andreas.")
 
 func force_reload_around(p: Vector3) -> void:
 	_last_key = ""
@@ -61,31 +93,62 @@ func force_reload_around(p: Vector3) -> void:
 	update_around(p)
 
 func update_around(p: Vector3) -> void:
-	var cx: int = int(floor(p.x / chunk_size))
-	var cz: int = int(floor(p.z / chunk_size))
-	var key := "%d_%d" % [cx, cz]
-	if key == _last_key:
+	if not is_sa:
 		return
+	_stream_focus = p
+	var cx := floori(p.x / chunk_size)
+	var cz := floori(p.z / chunk_size)
+	var key := "%d_%d" % [cx, cz]
+	var zone_changed := key != _last_key
 	_last_key = key
 	var want := {}
 	for dx in range(-RADIUS, RADIUS + 1):
 		for dz in range(-RADIUS, RADIUS + 1):
 			want["%d_%d" % [cx + dx, cz + dz]] = true
 	for k in loaded.keys():
-		if not want.has(k):
-			(loaded[k] as Node).queue_free()
-			loaded.erase(k)
-			chunks.erase(k)
-			for ck in cells.keys():
-				if str(cells[ck]["chunk"]) == k:
-					_cell_geo.erase(ck)
-					cells.erase(ck)
-			_vis_set.clear()  # force global mesh rebuild after unload
-	var keys := want.keys()
-	keys.sort_custom(func(a, b): return _dist2(a, cx, cz) < _dist2(b, cx, cz))
-	for k in keys:
-		if not loaded.has(k) and available.has(k):
-			_queue_chunk(k)
+		if not want.has(k) and _distance_to_chunk_edge(k, p) > chunk_size + EDGE_KEEP_MARGIN:
+			_unload_chunk(k)
+	# A short retention margin outside the demanded nine chunks prevents rebuilding
+	# road geometry and its collision every time a player crosses the same boundary.
+	if zone_changed:
+		var keys := want.keys()
+		keys.sort_custom(func(a, b): return _dist2(a, cx, cz) < _dist2(b, cx, cz))
+		for k in keys:
+			if not loaded.has(k) and available.has(k):
+				_queue_chunk(k)
+		_prioritize_jobs()
+
+func _distance_to_chunk_edge(key: String, p: Vector3) -> float:
+	var coord := key.split("_")
+	var x := float(coord[0]) * chunk_size
+	var z := float(coord[1]) * chunk_size
+	return maxf(maxf(x - p.x, p.x - x - chunk_size), maxf(z - p.z, p.z - z - chunk_size))
+
+func _unload_chunk(key: String) -> void:
+	var holder: Node3D = loaded.get(key)
+	if is_instance_valid(holder):
+		# Remove old collision now rather than leaving two holders until next frame.
+		remove_child(holder)
+		holder.queue_free()
+	loaded.erase(key)
+	chunks.erase(key)
+	_pending_cells.erase(key)
+	for ck in cells.keys():
+		if str(cells[ck]["chunk"]) == key:
+			total_objects -= int(cells[ck].get("objects", 0))
+			_render_dirty = _render_dirty or _vis_set.has(ck)
+			_cell_geo.erase(ck)
+			cells.erase(ck)
+	_chunk_queue = _chunk_queue.filter(func(job): return job["chunk"] != key)
+	total_cells = cells.size()
+
+func _prioritize_jobs() -> void:
+	_chunk_queue.sort_custom(func(a, b): return _job_distance(a) < _job_distance(b))
+
+func _job_distance(job: Dictionary) -> float:
+	var cx := (float(job["gx"]) + 0.5) * CELL_SIZE
+	var cz := (float(job["gz"]) + 0.5) * CELL_SIZE
+	return Vector2(cx - _stream_focus.x, cz - _stream_focus.z).length_squared()
 
 func _dist2(k: String, cx: int, cz: int) -> int:
 	var p := k.split("_")
@@ -109,6 +172,8 @@ func _queue_chunk(key: String) -> void:
 	# Group placements into 100m x 100m spatial cells for ultra-fast culling & draw-call batching
 	var by_cell: Dictionary = {}
 	for e in rows:
+		if not (e is Array) or e.size() < 9:
+			continue
 		var px: float = float(e[2])
 		var pz: float = float(e[4])
 		var gx: int = int(floor(px / CELL_SIZE))
@@ -118,6 +183,7 @@ func _queue_chunk(key: String) -> void:
 			by_cell[ckey] = {"gx": gx, "gz": gz, "rows": []}
 		(by_cell[ckey]["rows"] as Array).append(e)
 
+	_pending_cells[key] = by_cell.size()
 	for ckey in by_cell.keys():
 		var rec: Dictionary = by_cell[ckey]
 		_chunk_queue.append({
@@ -130,15 +196,17 @@ func _queue_chunk(key: String) -> void:
 		})
 
 func _process(_dt: float) -> void:
-	# Build 2 cells per frame during startup, 1 cell per frame while playing so FPS stays silky smooth
+	# Three near cells while a new district loads, otherwise one to limit frame spikes.
 	var budget: int = 3 if fast_load else 1
 	while budget > 0 and not _chunk_queue.is_empty():
 		var job: Dictionary = _chunk_queue.pop_front()
-		var holder_v: Variant = job["holder"]   # sin tipo: si el trozo ya se descargo, el objeto esta liberado
+		var holder_v: Variant = job["holder"]
 		var chunk_k: String = str(job["chunk"])
-		if not is_instance_valid(holder_v) or not loaded.has(chunk_k):
+		# The same key can be loaded again before its old holder is freed.
+		if not is_instance_valid(holder_v) or loaded.get(chunk_k) != holder_v:
 			continue
 		_build_cell(job)
+		_pending_cells[chunk_k] = maxi(0, int(_pending_cells.get(chunk_k, 0)) - 1)
 		budget -= 1
 
 func _build_cell(job: Dictionary) -> void:
@@ -157,6 +225,9 @@ func _build_cell(job: Dictionary) -> void:
 	var dbg_empty: int = 0
 	var dbg_brk: int = 0
 	var dbg_static: int = 0
+	var visual_bounds := AABB()
+	var has_bounds := false
+	var object_count := 0
 
 	for e in rows:
 		var mname := str(e[0])
@@ -170,7 +241,10 @@ func _build_cell(job: Dictionary) -> void:
 		var is_breakable: bool = diag < 4.5 and not low.contains("road") and not low.contains("ground") and not low.contains("land") and not low.contains("grass")
 		var q := Quaternion(-float(e[5]), -float(e[7]), float(e[6]), float(e[8])).normalized()
 		var xf := Transform3D(Basis(q), Vector3(float(e[2]), float(e[3]), float(e[4])))
-		total_objects += 1
+		object_count += 1
+		var placed_bounds: AABB = xf * aabb
+		visual_bounds = visual_bounds.merge(placed_bounds) if has_bounds else placed_bounds
+		has_bounds = true
 
 		if is_breakable:
 			dbg_brk += 1
@@ -207,10 +281,8 @@ func _build_cell(job: Dictionary) -> void:
 			var bkt: GeoBucket = mat_buckets[mid]
 			if bkt.v.is_empty():
 				continue
-			_mat_map[mid] = bkt.mat
 			geo[mid] = bkt
 		_cell_geo[ckey_str] = geo
-		_vis_set.clear()  # force rebuild on next cull
 
 	if not static_col.is_empty():
 		var sb := StaticBody3D.new()
@@ -231,44 +303,57 @@ func _build_cell(job: Dictionary) -> void:
 			gv += (geo_dbg[mid2] as GeoBucket).v.size()
 		print("CELL ", ckey_str, " rows=", rows.size(), " rawempty=", dbg_empty, " breakable=", dbg_brk, " static=", dbg_static, " mats=", mat_buckets.size(), " verts=", gv, " col=", static_col.size(), " ms=", (Time.get_ticks_usec() - dbg_t0) / 1000)
 	var center := Vector3((float(gx) + 0.5) * CELL_SIZE, 0.0, (float(gz) + 0.5) * CELL_SIZE)
-	cells[str(job["ckey"])] = {"node": cell_node, "center": center, "chunk": str(job["chunk"])}
+	if not has_bounds:
+		visual_bounds = AABB(center - Vector3(CELL_SIZE / 2.0, 0.0, CELL_SIZE / 2.0), Vector3(CELL_SIZE, 0.0, CELL_SIZE))
+	cells[ckey_str] = {"node": cell_node, "bounds": visual_bounds, "chunk": str(job["chunk"]), "objects": object_count}
 	total_cells = cells.size()
+	total_objects += object_count
 
-## Renders ONLY cells near the player and inside the forward camera cone ("solo donde estoy yo").
+## Use the actual buildings' horizontal bounds: large bridges, shoreline and
+## offset geometry can enter the view even when their placement-cell center doesn't.
+static func _bounds_visible(bounds: AABB, cam_pos: Vector3, cam_fwd: Vector3, max_dist: float, previous: bool) -> bool:
+	var margin: float = DISTANCE_HYSTERESIS if previous else 0.0
+	var lo := Vector2(bounds.position.x, bounds.position.z)
+	var hi := Vector2(bounds.end.x, bounds.end.z)
+	var eye := Vector2(cam_pos.x, cam_pos.z)
+	var near := Vector2(clampf(eye.x, lo.x, hi.x), clampf(eye.y, lo.y, hi.y))
+	var distance := eye.distance_to(near)
+	if distance <= minf(82.0, max_dist) + margin:
+		return true
+	if distance > max_dist + margin:
+		return false
+	var forward := Vector2(cam_fwd.x, cam_fwd.z)
+	if forward.length_squared() < 0.04:
+		return true  # Camera almost vertical: no reliable horizontal heading.
+	# Conservative cone edge, so turning the camera doesn't cut buildings at the edge.
+	var direction := forward.normalized()
+	var threshold: float = -0.28 if previous else -0.15
+	for corner: Vector2 in [lo, Vector2(lo.x, hi.y), Vector2(hi.x, lo.y), hi, near]:
+		if (corner - eye).normalized().dot(direction) >= threshold:
+			return true
+	return false
+
 func cull_for_camera(cam_pos: Vector3, cam_fwd: Vector3, max_dist: float) -> void:
-	var fwd2 := Vector2(cam_fwd.x, cam_fwd.z).normalized()
-	var cp2 := Vector2(cam_pos.x, cam_pos.z)
-	var vis: int = 0
-	var max_r: float = max_dist + CELL_SIZE * 0.72
 	var new_vis: Array = []
-	for k in cells.keys():
+	for k in cells:
 		var rec: Dictionary = cells[k]
 		var n: Node3D = rec["node"]
 		if not is_instance_valid(n):
 			continue
-		var c: Vector3 = rec["center"]
-		var to := Vector2(c.x, c.z) - cp2
-		var d: float = to.length()
-		var show: bool = false
-		if d < 88.0:
-			show = true
-		elif d < max_r:
-			var dot_v: float = to.normalized().dot(fwd2)
-			show = dot_v > -0.18
+		var show := _bounds_visible(rec["bounds"], cam_pos, cam_fwd, max_dist, _vis_set.has(k))
 		n.visible = show
 		if show:
 			new_vis.append(k)
-			vis += 1
-	visible_cells = vis
-	# Rebuild global render mesh only when visible set actually changes
+	visible_cells = new_vis.size()
 	new_vis.sort()
-	if new_vis != _vis_set:
+	if new_vis != _vis_set or _render_dirty:
 		_rebuild_render(new_vis)
+		_render_dirty = false
 
-## Rebuilds ONE global MeshInstance3D with surfaces per unique material from all visible cells.
-## Replaces per-cell MeshInstances — DC drops from N_cells×M_mats to M_unique_global_mats.
+## Merge visible geometry by material, then distribute the resulting surfaces over
+## bounded ArrayMeshes. Godot refuses surfaces above its per-mesh limit.
 func _rebuild_render(vis_ckeys: Array) -> void:
-	var global_buckets: Dictionary = {}   # mat_id -> GeoBucket
+	var global_buckets: Dictionary = {}
 	for ckey in vis_ckeys:
 		var geo: Dictionary = _cell_geo.get(ckey, {})
 		for mid in geo:
@@ -281,25 +366,54 @@ func _rebuild_render(vis_ckeys: Array) -> void:
 			dst.v.append_array(src.v)
 			dst.n.append_array(src.n)
 			dst.uv.append_array(src.uv)
+	var batches: Array[ArrayMesh] = []
 	var merged := ArrayMesh.new()
+	batches.append(merged)
 	for mid in global_buckets:
 		var bkt: GeoBucket = global_buckets[mid]
 		if bkt.v.is_empty():
 			continue
+		if merged.get_surface_count() >= MAX_SURFACES_PER_BATCH:
+			merged = ArrayMesh.new()
+			batches.append(merged)
 		var arrays := []
 		arrays.resize(Mesh.ARRAY_MAX)
 		arrays[Mesh.ARRAY_VERTEX] = bkt.v
 		arrays[Mesh.ARRAY_NORMAL] = bkt.n
 		arrays[Mesh.ARRAY_TEX_UV] = bkt.uv
+		var index := merged.get_surface_count()
 		merged.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		merged.surface_set_material(merged.get_surface_count() - 1, bkt.mat)
-	if _render_mi == null:
-		_render_mi = MeshInstance3D.new()
-		_render_mi.name = "global_render_mesh"
-		_render_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(_render_mi)
-	_render_mi.mesh = merged
+		if merged.get_surface_count() > index:
+			merged.surface_set_material(index, bkt.mat)
+	for i in batches.size():
+		if i >= _render_parts.size():
+			var part := MeshInstance3D.new()
+			part.name = "global_render_mesh" if i == 0 else "global_render_mesh_%d" % i
+			part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(part)
+			_render_parts.append(part)
+		_render_parts[i].mesh = batches[i]
+	while _render_parts.size() > batches.size():
+		var part: MeshInstance3D = _render_parts.pop_back()
+		remove_child(part)
+		part.queue_free()
+	_render_mi = _render_parts[0]
 	_vis_set = vis_ckeys.duplicate()
+
+func get_render_stats() -> Dictionary:
+	var surfaces := 0
+	var textured_surfaces := 0
+	var bounds := AABB()
+	for part in _render_parts:
+		if part.mesh == null or part.mesh.get_surface_count() == 0:
+			continue
+		bounds = bounds.merge(part.mesh.get_aabb()) if surfaces > 0 else part.mesh.get_aabb()
+		for i in part.mesh.get_surface_count():
+			var mat := part.mesh.surface_get_material(i)
+			if mat is StandardMaterial3D and mat.albedo_texture != null:
+				textured_surfaces += 1
+		surfaces += part.mesh.get_surface_count()
+	return {"batches": _render_parts.size(), "surfaces": surfaces, "textured_surfaces": textured_surfaces, "bounds": bounds}
 
 func is_ready_at(p: Vector3) -> bool:
 	var key := "%d_%d" % [int(floor(p.x / chunk_size)), int(floor(p.z / chunk_size))]
@@ -307,62 +421,89 @@ func is_ready_at(p: Vector3) -> bool:
 		return true
 	if not loaded.has(key):
 		return false
-	for j in _chunk_queue:
-		if str(j["chunk"]) == key:
-			return false
-	return true
+	return int(_pending_cells.get(key, 0)) == 0
 
 func loaded_count() -> int:
 	return loaded.size()
 
 func save_edits() -> void:
-	pass
+	var rows: Array = []
+	for tile: Vector3i in placed:
+		rows.append([tile.x, tile.y, tile.z, get_block(tile)])
+	var pending := PLACED_SAVE + ".tmp"
+	var stream := FileAccess.open(pending, FileAccess.WRITE)
+	if stream == null:
+		push_warning("No se pudieron guardar los bloques colocados")
+		return
+	stream.store_string(JSON.stringify({"version": 1, "bloques": rows}))
+	stream.close()
+	var err := DirAccess.rename_absolute(ProjectSettings.globalize_path(pending), ProjectSettings.globalize_path(PLACED_SAVE))
+	if err != OK:
+		push_warning("No se pudo actualizar el guardado de bloques: " + error_string(err))
+
+func _load_placed_blocks() -> void:
+	if OS.get_cmdline_user_args().has("--fresh") or not FileAccess.file_exists(PLACED_SAVE):
+		return
+	var f := FileAccess.open(PLACED_SAVE, FileAccess.READ)
+	if f == null or f.get_length() > 512000:
+		return
+	var parser := JSON.new()
+	if parser.parse(f.get_as_text()) != OK or not (parser.data is Dictionary):
+		return
+	var data: Dictionary = parser.data
+	if data.get("version", 0) != 1 or not (data.get("bloques") is Array):
+		return
+	_loading_blocks = true
+	for r: Variant in data["bloques"]:
+		if placed.size() >= PLACED_LIMIT:
+			break
+		if not (r is Array) or r.size() != 4 or r.any(func(v: Variant) -> bool: return not (v is float or v is int)):
+			continue
+		set_block(Vector3i(int(r[0]), int(r[1]), int(r[2])), int(r[3]))
+	_loading_blocks = false
+
+func _block_edited() -> void:
+	if not _loading_blocks and not OS.get_cmdline_user_args().has("--fresh") and is_instance_valid(_placed_save_timer):
+		_placed_save_timer.start()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and is_instance_valid(_placed_save_timer) and not _placed_save_timer.is_stopped():
+		save_edits()
 
 func zone_name(p: Vector3) -> String:
-	return assets.get_zone_name_at(p)
+	return assets.get_zone_name_at(p) if is_sa else "COSTA VIOLETA"
 
 func get_block(p: Vector3i) -> int:
-	return Blocks.STONE if placed.has(p) else Blocks.AIR
+	return int((placed[p] as Node).get_meta("block_id", Blocks.AIR)) if placed.has(p) else Blocks.AIR
 
 func set_block(p: Vector3i, id: int) -> void:
+	if not Blocks.valid(id) or absi(p.x) > 12000 or absi(p.y) > 12000 or absi(p.z) > 12000:
+		return
 	if id == Blocks.AIR:
 		if placed.has(p):
-			(placed[p] as Node).queue_free()
+			var existing := placed[p] as CollisionObject3D
+			existing.collision_layer = 0
+			existing.queue_free()
 			placed.erase(p)
+			_block_edited()
 		return
-	if placed.has(p):
+	if placed.has(p) or placed.size() >= PLACED_LIMIT:
 		return
-	var b := StaticBody3D.new()
-	b.collision_layer = 1
-	b.collision_mask = 0
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Blocks.COLORS[id]
-	if Blocks.emissive(id):
-		mat.emission_enabled = true
-		mat.emission = Blocks.COLORS[id]
-		mat.emission_energy_multiplier = 2.0
-	bm.material = mat
-	mi.mesh = bm
-	b.add_child(mi)
-	var cs := CollisionShape3D.new()
-	var bs := BoxShape3D.new()
-	bs.size = Vector3.ONE
-	cs.shape = bs
-	b.add_child(cs)
+	var b := Blocks.make_buildable(id)
 	b.set_meta("block_id", id)
+	b.set_meta("block_pos", p)
 	b.add_to_group("placed_block")
 	add_child(b)
 	b.global_position = Vector3(p) + Vector3(0.5, 0.5, 0.5)
 	placed[p] = b
+	_block_edited()
 
 func break_block(p: Vector3i, impulse: Vector3 = Vector3.ZERO, make_debris: bool = true) -> int:
-	if not placed.has(p):
+	var id := get_block(p)
+	if not Blocks.breakable(id):
 		return Blocks.AIR
-	var id: int = int((placed[p] as Node).get_meta("block_id", Blocks.STONE))
 	set_block(p, Blocks.AIR)
-	if make_debris:
+	if make_debris and not Blocks.shape_name(id) in Blocks.NON_SOLID:
 		spawn_debris(Vector3(p) + Vector3(0.5, 0.5, 0.5), id, impulse)
 	return id
 
@@ -375,11 +516,9 @@ func hit_object(collider: Object, dir: Vector3) -> bool:
 	if collider is RigidBody3D and (collider as Node).has_method("on_hit_impulse"):
 		collider.on_hit_impulse(dir * 16.0)
 		return true
-	if collider is StaticBody3D and (collider as Node).is_in_group("placed_block"):
-		for k in placed.keys():
-			if placed[k] == collider:
-				break_block(k, dir)
-				return true
+	if collider is CollisionObject3D and (collider as Node).is_in_group("placed_block"):
+		var p: Vector3i = collider.get_meta("block_pos")
+		return placed.get(p) == collider and break_block(p, dir) != Blocks.AIR
 	return false
 
 func spawn_debris(pos: Vector3, id: int, vel: Vector3, size: float = 0.85) -> RigidBody3D:
@@ -426,13 +565,11 @@ func explode(center_pos: Vector3, radius: float, power: float) -> int:
 		if d < radius:
 			if so.destroy(false, (w.get_center() - center_pos).normalized()):
 				n += 1
-	for b in get_tree().get_nodes_in_group("placed_block"):
-		if (b as Node3D).global_position.distance_to(center_pos) < radius * 1.4:
-			for k in placed.keys():
-				if placed[k] == b:
-					break_block(k, ((b as Node3D).global_position - center_pos).normalized() * power * 0.4)
-					n += 1
-					break
+	for tile: Vector3i in placed.keys():
+		var b := placed[tile] as Node3D
+		if b.global_position.distance_to(center_pos) < radius * 1.4:
+			if break_block(tile, (b.global_position - center_pos).normalized() * power * 0.4) != Blocks.AIR:
+				n += 1
 	_push_bodies(center_pos, radius * 2.5, power)
 	get_tree().call_group("creature", "on_explosion", center_pos, radius * 2.2, power)
 	return n

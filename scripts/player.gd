@@ -5,6 +5,9 @@ extends CharacterBody3D
 ## Grove Street homie recruitment, and vehicle driving.
 
 const PedAnimatorScript := preload("res://scripts/ped_animator.gd")
+const VoxelProfile := preload("res://scripts/kit/voxel_profile.gd")
+const VoxelAvatar := preload("res://scripts/kit/voxel_avatar.gd")
+const ElytraFlight := preload("res://scripts/kit/elytra_flight.gd")
 
 const SLOTS := ["Bate", "Katana", "Colt 45", "Micro Uzi", "Escopeta", "AK-47", "Granada", "RPG", "Bloque"]
 const WEAPON_DEFS := [
@@ -16,7 +19,7 @@ const WEAPON_DEFS := [
 	{"name": "AK-47",       "model": "ak47",      "dmg": 36.0, "rate": 0.11, "range": 130.0,"auto": true,  "melee": false, "sfx": "rifle"},
 	{"name": "GRANADA",     "model": "",          "dmg": 120.0,"rate": 0.85, "range": 35.0, "auto": false, "melee": false, "sfx": "melee",   "grenade": true},
 	{"name": "RPG",         "model": "rocketla",  "dmg": 220.0,"rate": 1.15, "range": 160.0,"auto": false, "melee": false, "sfx": "explosion","rocket": true},
-	{"name": "BLOQUE NEON", "model": "",          "dmg": 25.0, "rate": 0.20, "range": 9.0,  "auto": false, "melee": true,  "sfx": "melee",   "block": true}
+	{"name": "BLOQUES", "model": "",          "dmg": 25.0, "rate": 0.20, "range": 9.0,  "auto": false, "melee": true,  "sfx": "melee",   "block": true}
 ]
 const DEFAULT_SKINS := [
 	"fam1", "fam2", "fam3", "bmyri", "wmybmx", "ballas1", "ballas2", "ballas3",
@@ -44,6 +47,11 @@ var cam_dist: float = 4.6
 var cam_mode: int = 0       # 0 = GTA 6 Dynamic, 1 = Close Shoulder, 2 = First Person
 var first_person: bool = false
 var fly: bool = false
+var elytra := ElytraFlight.new()
+var _elytra_mesh: MeshInstance3D
+var _voxel_actor: Node3D
+var _voxel_mode := false
+var _voxel_skin := 0
 var crouching: bool = false
 var aiming: bool = false
 var slot: int = 2           # Start with Colt .45 ready
@@ -87,7 +95,7 @@ var human: Humanoid = null
 
 func _ready() -> void:
 	collision_layer = 4
-	collision_mask = 1 | 8
+	collision_mask = 1 | 8 | 16
 	floor_snap_length = 0.55
 	floor_max_angle = deg_to_rad(52)
 	add_to_group("player")
@@ -117,6 +125,8 @@ func _ready() -> void:
 	ped_holder = Node3D.new()
 	ped_holder.rotation.y = PI   # GTA skinned peds face -Z; rotate PI so local +Z is face
 	body_root.add_child(ped_holder)
+	_elytra_mesh = _create_elytra_mesh()
+	body_root.add_child(_elytra_mesh)
 
 	if assets != null:
 		body_root.add_child(assets.create_contact_shadow(0.46, 0.46, 0.52))
@@ -129,7 +139,11 @@ func _ready() -> void:
 	muzzle_light.visible = false
 	body_root.add_child(muzzle_light)
 
+	_voxel_skin = VoxelProfile.current_skin()
+	_choose_block(VoxelProfile.block_index(), false)
 	_apply_skin(0)
+	if VoxelProfile.avatar_enabled() or OS.get_cmdline_user_args().has("--voxel-avatar"):
+		set_voxel_avatar(true, false)
 
 	cam = Camera3D.new()
 	cam.top_level = true
@@ -151,19 +165,136 @@ func _ready() -> void:
 	add_child(outline)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
+func _create_elytra_mesh() -> MeshInstance3D:
+	var geometry := SurfaceTool.new()
+	geometry.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for side: float in [-1.0, 1.0]:
+		var hinge := Vector3(side * 0.17, 1.43, -0.19)
+		var outer := Vector3(side * 1.15, 1.31, -0.43)
+		var tip := Vector3(side * 1.51, 1.13, -0.84)
+		var tail := Vector3(side * 0.32, 1.13, -0.83)
+		for point in [hinge, outer, tip, hinge, tip, tail]:
+			geometry.add_vertex(point)
+	geometry.generate_normals()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("#55564f")
+	mat.roughness = 0.84
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var vis := MeshInstance3D.new()
+	vis.mesh = geometry.commit()
+	vis.material_override = mat
+	vis.visible = false
+	return vis
+
+func is_voxel_avatar() -> bool:
+	return _voxel_mode
+
+func set_voxel_avatar(active: bool, persist: bool = true) -> void:
+	if body_root == null or (active and (car != null or dead or not enabled and cam != null)):
+		return
+	_voxel_mode = active
+	if active:
+		_voxel_skin = VoxelProfile.current_skin()
+		if _voxel_actor == null:
+			_voxel_actor = VoxelAvatar.new()
+			body_root.add_child(_voxel_actor)
+		_voxel_actor.setup(_voxel_skin)
+	if is_instance_valid(_voxel_actor):
+		_voxel_actor.visible = active
+	ped_holder.visible = not active
+	if is_instance_valid(human):
+		human.visible = not active
+	if active:
+		first_person = false
+		if cam_mode == 2:
+			cam_mode = 0
+	if persist:
+		VoxelProfile.set_avatar(active)
+
+func _voxel_launch() -> bool:
+	if not _voxel_mode or not is_on_floor() or elytra.active:
+		return false
+	elytra.land()
+	if not elytra.toggle(false, 0.0) or not elytra.request_boost():
+		return false
+	# A short in-game jump feeds the same bounded glider as an airborne start.
+	velocity.y = 7.5
+	aiming = false
+	crouching = false
+	first_person = false
+	if cam_mode == 2: cam_mode = 0
+	_set_elytra_visual()
+	return true
+
+func _set_elytra_visual() -> void:
+	if is_instance_valid(_elytra_mesh):
+		_elytra_mesh.visible = elytra.active and car == null and not dead
+	floor_snap_length = 0.0 if elytra.active else 0.55
+
+func _toggle_elytra() -> void:
+	if not enabled or dead or car != null or fly:
+		return
+	if _voxel_launch():
+		if game != null:
+			game.toast("Despegue voxel · Mayús+Espacio: cohete (%d)" % elytra.rockets)
+		return
+	if elytra.toggle(is_on_floor(), velocity.y):
+		if elytra.active:
+			aiming = false
+			crouching = false
+		_set_elytra_visual()
+		if game != null:
+			game.toast("Élitros abiertos · Mayús+Espacio: cohete (%d)" % elytra.rockets if elytra.active else "Élitros cerrados")
+	elif game != null:
+		game.toast("Salta desde altura y pulsa N al bajar")
+
+func _boost_elytra() -> void:
+	if elytra.request_boost() and game != null:
+		game.toast("Impulso · %d cohetes" % elytra.rockets)
+		if game.has_method("play_sfx"):
+			game.play_sfx("wind", -10.0, 1.15)
+	elif elytra.rockets <= 0 and game != null:
+		game.toast("Sin cohetes: aterriza para recargar")
+
 func current_skin_name() -> String:
+	if _voxel_mode:
+		return "VOXEL %02d" % (_voxel_skin + 1)
 	if skins.is_empty():
 		return "FAM1"
 	return skins[skin_idx % skins.size()].to_upper()
 
+var _block_catalog: BlockCatalogUI
+var _block_palette: PackedInt32Array = Blocks.build_palette()
+var _block_selection := 4
+var _block_weapon: Dictionary = WEAPON_DEFS[8].duplicate()
+
 func current_weapon() -> Dictionary:
+	if slot == 8:
+		return _block_weapon
 	return WEAPON_DEFS[clampi(slot, 0, WEAPON_DEFS.size() - 1)]
+
+func _choose_block(index: int, announce: bool = true) -> void:
+	_block_selection = posmod(index, _block_palette.size())
+	_block_weapon["name"] = Blocks.NAMES[_block_palette[_block_selection]]
+	if announce:
+		VoxelProfile.set_block_index(_block_selection)
+	if announce and game != null:
+		game.toast("Bloque: %s | clic derecho coloca" % _block_weapon["name"])
+
+func _show_block_catalog() -> void:
+	if not is_instance_valid(_block_catalog):
+		_block_catalog = preload("res://scripts/block_catalog_ui.gd").new()
+		add_child(_block_catalog)
+		_block_catalog.picked.connect(_choose_block)
+	_block_catalog.toggle(_block_selection)
 
 func _apply_skin(idx: int) -> void:
 	skin_idx = posmod(idx, maxi(1, skins.size()))
 	for c in ped_holder.get_children():
+		ped_holder.remove_child(c)
 		c.queue_free()
-	if human != null and is_instance_valid(human):
+	if is_instance_valid(human):
+		human.visible = false
 		human.queue_free()
 	human = null
 	animator = null
@@ -190,6 +321,10 @@ func _apply_skin(idx: int) -> void:
 		human = Humanoid.new()
 		body_root.add_child(human)
 		human.build_from(Humanoid.player_look())
+	if _voxel_mode:
+		ped_holder.hide()
+		if is_instance_valid(human):
+			human.hide()
 	_refresh_weapon_mesh()
 
 func _refresh_weapon_mesh() -> void:
@@ -209,6 +344,11 @@ func _refresh_weapon_mesh() -> void:
 
 func _unhandled_input(ev: InputEvent) -> void:
 	if game != null and game.has_method("handle_menu_input") and game.handle_menu_input(ev):
+		return
+	if is_instance_valid(_block_catalog) and _block_catalog.visible:
+		if ev is InputEventKey and ev.pressed and ev.physical_keycode in [KEY_TAB, KEY_ESCAPE]:
+			_block_catalog.close()
+			get_viewport().set_input_as_handled()
 		return
 	if ev is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var sens: float = 0.0018 if aiming else 0.0024
@@ -231,7 +371,28 @@ func _unhandled_input(ev: InputEvent) -> void:
 		if k >= KEY_1 and k <= KEY_9:
 			slot = k - KEY_1
 			_refresh_weapon_mesh()
+			if slot == 8:
+				_choose_block(VoxelProfile.block_index(), false)
+				if game != null:
+					game.toast("Bloques: TAB abre el catálogo · RePág/AvPág cambia · clic derecho coloca")
+		if slot == 8 and car == null:
+			if k == KEY_TAB:
+				_show_block_catalog()
+				get_viewport().set_input_as_handled()
+				return
+			if k in [KEY_BRACKETLEFT, KEY_BRACKETRIGHT, KEY_PAGEUP, KEY_PAGEDOWN]:
+				var direction := -1 if k in [KEY_BRACKETLEFT, KEY_PAGEUP] else 1
+				_choose_block(_block_selection + direction * (10 if ev.shift_pressed else 1))
+				get_viewport().set_input_as_handled()
+				return
 		match k:
+			KEY_N:
+				_toggle_elytra()
+				get_viewport().set_input_as_handled()
+			KEY_SPACE:
+				if ev.shift_pressed and elytra.active:
+					_boost_elytra()
+					get_viewport().set_input_as_handled()
 			KEY_ESCAPE:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 			KEY_E, KEY_F:
@@ -249,9 +410,20 @@ func _unhandled_input(ev: InputEvent) -> void:
 				if car == null and is_on_floor() and animator != null:
 					animator.trigger_roll()
 			KEY_K:
-				_apply_skin(skin_idx + 1)
-				if game != null:
-					game.toast("Skin: " + current_skin_name())
+				if ev.ctrl_pressed:
+					set_voxel_avatar(not _voxel_mode)
+					if game != null:
+						game.toast("Avatar voxel · N para despegar" if _voxel_mode else "Avatar de San Andreas")
+				elif _voxel_mode and is_instance_valid(_voxel_actor):
+					_voxel_skin = posmod(_voxel_skin + 1, VoxelProfile.SKINS)
+					VoxelProfile.set_skin(_voxel_skin)
+					_voxel_actor.setup(_voxel_skin)
+					if game != null:
+						game.toast(current_skin_name())
+				else:
+					_apply_skin(skin_idx + 1)
+					if game != null:
+						game.toast("Skin: " + current_skin_name())
 			KEY_G:
 				if car != null:
 					if game != null and game.has_method("play_sfx"):
@@ -268,9 +440,13 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_X:
 				_tip_npc()
 			KEY_F4:
-				fly = not fly
-				if game != null:
-					game.toast("Modo Vuelo: " + ("ON" if fly else "OFF"))
+				if ev.ctrl_pressed:
+					fly = not fly
+					elytra.cancel()
+					_set_elytra_visual()
+					get_viewport().set_input_as_handled()
+					if game != null:
+						game.toast("Modo Vuelo: " + ("ON" if fly else "OFF"))
 			KEY_T:
 				if car != null:
 					car.global_transform = Transform3D(Basis(Vector3.UP, car.rotation.y), car.global_position + Vector3(0, 1.5, 0))
@@ -359,6 +535,8 @@ func toggle_car() -> void:
 		return
 	if best.driver == Car.Driver.AI or best.driver == Car.Driver.COP:
 		game.on_carjack(best)
+	elytra.cancel()
+	_set_elytra_visual()
 	car = best
 	car.driver = Car.Driver.PLAYER
 	body_root.visible = false
@@ -402,6 +580,11 @@ func _physics_process(delta: float) -> void:
 			muzzle_light.visible = false
 
 	if not enabled or dead:
+		if elytra.active:
+			elytra.cancel()
+			_set_elytra_visual()
+		if dead and animator != null:
+			animator.update(delta, {"dead": true})
 		_update_camera(delta)
 		return
 
@@ -418,10 +601,10 @@ func _physics_process(delta: float) -> void:
 	else:
 		var w: Dictionary = current_weapon()
 		var can_aim: bool = (not bool(w.get("melee", false))) and (not bool(w.get("block", false)))
-		aiming = can_aim and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+		aiming = not elytra.active and can_aim and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 		_walk(delta)
 		cd -= delta
-		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and cd <= 0.0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		if not elytra.active and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and cd <= 0.0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			_use()
 	_update_camera(delta)
 	_update_outline()
@@ -439,7 +622,7 @@ func _walk(delta: float) -> void:
 		analog = clampf(TouchState.move.length(), 0.0, 1.0)
 	dir = dir.normalized()
 
-	var want_sprint: bool = Input.is_physical_key_pressed(KEY_SHIFT) and dir.length() > 0.1 and not aiming and not crouching and stamina > 4.0
+	var want_sprint: bool = not elytra.active and Input.is_physical_key_pressed(KEY_SHIFT) and dir.length() > 0.1 and not aiming and not crouching and stamina > 4.0
 	if want_sprint:
 		stamina = maxf(0.0, stamina - 18.0 * delta)
 	else:
@@ -449,21 +632,33 @@ func _walk(delta: float) -> void:
 	if analog < 0.999 and not want_sprint:
 		spd *= lerpf(0.3, 1.0, analog)
 	var prev_yaw: float = body_root.rotation.y
-	if aiming:
+	if elytra.active:
+		var face := -bas.z
+		body_root.rotation.y = lerp_angle(prev_yaw, atan2(face.x, face.z), minf(1.0, delta * 6.0))
+	elif aiming:
 		var cam_fwd := -bas.z
 		body_root.rotation.y = lerp_angle(prev_yaw, atan2(cam_fwd.x, cam_fwd.z), minf(1.0, delta * 15.0))
 	elif dir.length() > 0.1:
 		body_root.rotation.y = lerp_angle(prev_yaw, atan2(dir.x, dir.z), minf(1.0, delta * 11.0))
 	_turn_rate = wrapf(body_root.rotation.y - prev_yaw, -PI, PI) / maxf(0.001, delta)
 
-	if fly:
+	var gliding := elytra.active
+	if gliding:
+		var view_dir := -(bas * Basis(Vector3.RIGHT, pitch)).z
+		velocity = elytra.step(velocity, view_dir, delta)
+		_fall_v = minf(0.0, velocity.y)
+	elif fly:
 		var up: float = 0.0
 		if Input.is_physical_key_pressed(KEY_SPACE): up += 1.0
 		if Input.is_physical_key_pressed(KEY_CTRL): up -= 1.0
 		velocity = dir * spd * 3.0 + Vector3(0, up * 16.0, 0)
 	else:
-		velocity.x = dir.x * spd
-		velocity.z = dir.z * spd
+		var planar := Vector2(velocity.x, velocity.z)
+		var wanted := Vector2(dir.x, dir.z) * spd
+		var accel: float = (27.0 if is_on_floor() else 10.0) if dir.length_squared() > 0.01 else 34.0
+		planar = planar.move_toward(wanted, accel * delta)
+		velocity.x = planar.x
+		velocity.z = planar.y
 		if is_on_floor():
 			if _fall_v < -16.0:
 				damage((-_fall_v - 16.0) * 6.0, Vector3.ZERO)
@@ -473,16 +668,35 @@ func _walk(delta: float) -> void:
 			velocity.y = maxf(velocity.y - 20.5 * delta, -22.0)
 			_fall_v = velocity.y
 	move_and_slide()
+	if is_on_floor() and not fly and (gliding or elytra.rockets < ElytraFlight.MAX_ROCKETS):
+		var impact := _fall_v
+		elytra.land()
+		_set_elytra_visual()
+		if gliding:
+			_fall_v = 0.0
+			if impact < -14.0:
+				damage((-impact - 14.0) * 4.0, Vector3.ZERO)
+	var real := get_real_velocity()
+	var flat := Vector3(real.x, 0.0, real.z)
+	var hspd := flat.length()
+	var travel := flat.normalized()
+	var forward: float = travel.dot(body_root.global_basis.z)
+	var side: float = travel.dot(body_root.global_basis.x)
 
-	if animator != null:
+	if _voxel_mode and is_instance_valid(_voxel_actor):
+		_voxel_actor.animate(delta, hspd, elytra.active, is_on_floor(), crouching)
+	elif animator != null:
 		var w: Dictionary = current_weapon()
 		var holding_gun: bool = (not bool(w.get("melee", false))) and (not bool(w.get("block", false))) and (not bool(w.get("grenade", false)))
 		var is_2h: bool = str(w.get("model", "")) in ["ak47", "chromegun", "rocketla", "katana"]
-		var hspd: float = Vector2(velocity.x, velocity.z).length()
 		animator.update(delta, {
 			"speed": hspd,
 			"sprint": want_sprint,
 			"grounded": is_on_floor(),
+			"vertical_speed": velocity.y,
+			"travel_forward": forward,
+			"travel_side": side,
+			"head_pitch": -pitch * (0.30 if aiming else 0.16),
 			"aiming": aiming,
 			"holding_gun": holding_gun,
 			"two_handed": is_2h,
@@ -491,10 +705,9 @@ func _walk(delta: float) -> void:
 			"mode": "aim" if aiming else ("run" if want_sprint else ("walk" if hspd > 0.35 else "idle"))
 		})
 	elif human != null:
-		var hspd: float = Vector2(velocity.x, velocity.z).length()
 		var amode: String = "aim" if aiming else ("run" if want_sprint else ("walk" if hspd > 0.35 else "idle"))
-		if crouching: amode = "hands_up"
-		human.animate(delta, hspd, amode, {"air": not is_on_floor() and not fly, "pitch": pitch, "turn": _turn_rate})
+		if crouching: amode = "crouch"
+		human.animate(delta, hspd, amode, {"air": not is_on_floor() and not fly, "vertical_speed": velocity.y, "travel_forward": forward, "travel_side": side, "pitch": pitch, "turn": _turn_rate})
 
 func _update_camera(delta: float) -> void:
 	var target_fov: float = 52.0 if aiming else (76.0 if (car != null and car.speed_kmh() > 60.0) else 70.0)
@@ -518,7 +731,7 @@ func _update_camera(delta: float) -> void:
 		return
 	if car == null and not dead:
 		body_root.visible = true
-	var base_d: float = 2.4 if aiming else (3.2 if cam_mode == 1 else cam_dist)
+	var base_d: float = 5.2 if (_voxel_mode and elytra.active) else (2.4 if aiming else (3.2 if cam_mode == 1 else cam_dist))
 	var dist: float = base_d * (1.65 if car != null else 1.0)
 	var to := target + cb.z * dist
 	var q := PhysicsRayQueryParameters3D.create(target, to, 1, [get_rid()])
@@ -528,21 +741,33 @@ func _update_camera(delta: float) -> void:
 		pos += cb * game.physics_mod.camera_shake_offset()
 	cam.global_transform = Transform3D(cb, pos)
 
-func _aim(dist: float, mask: int = 1 | 2 | 8 | 16) -> Dictionary:
+func _aim(dist: float, mask: int = 1 | 2 | 8 | 16, areas: bool = false) -> Dictionary:
 	var from := cam.global_position
 	var to := from - cam.global_transform.basis.z * dist
 	var ex: Array[RID] = [get_rid()]
 	var q := PhysicsRayQueryParameters3D.create(from, to, mask, ex)
+	q.collide_with_areas = areas
 	return get_world_3d().direct_space_state.intersect_ray(q)
 
 func _target_block(place: bool) -> Variant:
-	var hit := _aim(9.0 + cam_dist, 1)
+	var hit := _aim(9.0 + cam_dist, 1 | Blocks.PICK_LAYER, true)
 	if hit.is_empty():
 		return null
 	var p: Vector3 = hit["position"]
 	var n: Vector3 = hit["normal"]
 	if p.distance_to(global_position) > 9.0:
 		return null
+	var collider: Object = hit["collider"]
+	if collider.has_meta("block_pos"):
+		var cell: Vector3i = collider.get_meta("block_pos")
+		if not place:
+			return cell
+		var a := n.abs()
+		if a.x >= a.y and a.x >= a.z:
+			return cell + Vector3i(1 if n.x >= 0 else -1, 0, 0)
+		if a.y >= a.z:
+			return cell + Vector3i(0, 1 if n.y >= 0 else -1, 0)
+		return cell + Vector3i(0, 0, 1 if n.z >= 0 else -1)
 	var q := p + n * (0.5 if place else -0.5)
 	return Vector3i(floori(q.x), floori(q.y), floori(q.z))
 
@@ -568,13 +793,22 @@ func _use() -> void:
 			animator.trigger_recoil()
 		_throw(true, fwd)
 		return
+	if bool(w.get("block", false)):
+		# Use the same reach and pick rules as the construction outline.
+		var cell = _target_block(false)
+		if cell != null and world.break_block(cell, fwd * 3.0) != Blocks.AIR:
+			if animator != null:
+				animator.trigger_punch()
+			if game != null:
+				game.on_block_broken(Vector3(cell) + Vector3.ONE * .5)
+		return
 	if bool(w.get("melee", false)):
 		if animator != null:
 			animator.trigger_punch()
 		var hit := _aim(float(w.get("range", 3.5)) + cam_dist, 16)
 		if not hit.is_empty() and hit["collider"] is Mob:
 			last_hostile = Time.get_ticks_msec() / 1000.0
-			(hit["collider"] as Mob).damage(float(w.get("dmg", 35.0)), fwd * 5.0 + Vector3(0, 2, 0))
+			(hit["collider"] as Mob).damage(float(w.get("dmg", 35.0)), fwd * 5.0 + Vector3(0, 2, 0), self)
 			return
 		var oh := _aim(4.8 + cam_dist, 1)
 		if not oh.is_empty() and world.hit_object(oh["collider"], fwd):
@@ -617,7 +851,7 @@ func _place() -> void:
 	var me := Vector3i(floori(global_position.x), floori(global_position.y), floori(global_position.z))
 	if bp == me or bp == me + Vector3i(0, 1, 0):
 		return
-	world.set_block(bp, Blocks.NEON_CYAN)
+	world.set_block(bp, _block_palette[_block_selection])
 
 func _shoot_ray(dir: Vector3, dist: float, dmg: float) -> void:
 	var from := global_position + Vector3(0, 1.38, 0)
@@ -630,7 +864,7 @@ func _shoot_ray(dir: Vector3, dist: float, dmg: float) -> void:
 		end = hit["position"]
 		var c = hit["collider"]
 		if c is Mob:
-			(c as Mob).damage(dmg, dir * 5.5)
+			(c as Mob).damage(dmg, dir * 5.5, self)
 		elif c is Car:
 			(c as Car).damage(dmg * 0.28)
 		elif c is RigidBody3D:
@@ -639,6 +873,8 @@ func _shoot_ray(dir: Vector3, dist: float, dmg: float) -> void:
 				game.physics_mod.damage_barrel(c as RigidBody3D, dmg)
 			elif c.has_method("damage"):
 				c.damage(dmg * 0.35)
+		elif c is AnimatableBody3D and c.is_in_group("voxel_boss") and c.has_method("damage"):
+			c.damage(dmg, dir)
 		elif c is StaticBody3D:
 			if game != null and game.get("physics_mod") != null:
 				game.physics_mod.spawn_impact_sparks(end, Color(1.0, 0.85, 0.45))
@@ -672,8 +908,6 @@ func damage(amount: float, _dir: Vector3) -> void:
 		health = 0.0
 		dead = true
 		force_exit_car()
-		if animator != null:
-			animator.update(0.5, {"dead": true})
 		game.on_player_died()
 
 func on_explosion(center: Vector3, radius: float, power: float) -> void:
@@ -690,6 +924,8 @@ func respawn(at: Vector3) -> void:
 	health = 100.0
 	armor = 100.0
 	stamina = 100.0
+	elytra.land()
+	_set_elytra_visual()
 	global_position = at
 	velocity = Vector3.ZERO
 	body_root.visible = true
