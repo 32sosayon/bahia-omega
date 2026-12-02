@@ -15,6 +15,7 @@ var _ped_built_cache: Dictionary = {}
 var _wep_models: Dictionary = {}
 var _car_cache: Dictionary = {}
 var _textures: Dictionary = {}
+var _texture_alpha: Dictionary = {}
 var _materials: Dictionary = {}
 var _road_materials: Array[StandardMaterial3D] = []
 var _avg: Dictionary = {}
@@ -123,6 +124,7 @@ func get_texture(tex_name: String) -> Texture2D:
 					var c := img.get_pixel(px, py)
 					acc += Color(c.r, c.g, c.b, 0.0)
 			_avg[key] = Color(acc.r / 16.0, acc.g / 16.0, acc.b / 16.0, 1.0)
+			_texture_alpha[key] = img.detect_alpha() != Image.ALPHA_NONE
 			img.generate_mipmaps()
 			tex = ImageTexture.create_from_image(img)
 	_textures[key] = tex
@@ -166,10 +168,15 @@ func get_material(tex_name: String, color: Color, metallic_val: float = 0.0, rou
 		return m
 	var tex := get_texture(tex_name) if tex_name != "" else null
 	if tex != null:
+		var image_alpha := bool(_texture_alpha.get(low.strip_edges(), false))
+		# Trees and signage don't always have vegetation in their material name.
+		# Detect cutouts from the original PNG, not by its name alone.
+		if image_alpha and not clearcoat:
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		m.albedo_texture = tex
 		m.albedo_color = color
-		m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-		if needs_cutout:
+		m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS if OS.has_feature("mobile") else BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		if image_alpha and not clearcoat:
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 			m.alpha_scissor_threshold = 0.42
 	else:
@@ -212,6 +219,7 @@ func get_raw_surfaces(model_name: String) -> Dictionary:
 		if parsed is Dictionary:
 			out = _extract_raw(parsed)
 	_raw_surfaces[key] = out
+	_trim(_raw_surfaces, 420)
 	return out
 
 func _extract_raw(data: Dictionary) -> Dictionary:
@@ -250,7 +258,7 @@ func _extract_raw(data: Dictionary) -> Dictionary:
 				var ia: int = int(idx[t * 3])
 				var ib: int = int(idx[t * 3 + 1])
 				var ic: int = int(idx[t * 3 + 2])
-				if ia >= vcount or ib >= vcount or ic >= vcount:
+				if ia < 0 or ib < 0 or ic < 0 or ia >= vcount or ib >= vcount or ic >= vcount:
 					continue
 				var a := verts[ia]
 				var b := verts[ib]

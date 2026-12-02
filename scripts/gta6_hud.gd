@@ -12,6 +12,16 @@ var _road_cache_t: float = 0.0
 var _road_cache_pos := Vector3(99999, 0, 99999)
 var _cached_segments: Array = []   # [[Vector3, Vector3], ...]
 
+var _interface_button: Button
+var _settings: PanelContainer
+var _settings_summary: Label
+var _window_button: Button
+var _fps_buttons: ButtonGroup
+var _scale_buttons: ButtonGroup
+var _saved_paused: bool = false
+var _saved_pointer: Input.MouseMode = Input.MOUSE_MODE_CAPTURED
+var _minimal_fallback: bool = false
+
 const STATE_LABELS := {
 	MobBrain.S.WANDER: "CAMINANDO",
 	MobBrain.S.IDLE: "DESCANSANDO",
@@ -30,6 +40,189 @@ const STATE_LABELS := {
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_build_interface_controls()
+
+func _quality() -> QualityManager:
+	return game.get("perf_mgr") as QualityManager if is_instance_valid(game) else null
+
+func is_minimal() -> bool:
+	var q := _quality()
+	return q.hud_minimal if q != null else _minimal_fallback
+
+func _toggle_interface() -> void:
+	var next := not is_minimal()
+	_minimal_fallback = next
+	var q := _quality()
+	if q != null:
+		q.set_hud_minimal(next)
+	_interface_button.text = "HUD mínimo · F9" if next else "HUD completo · F9"
+	show_toast("Interfaz mínima activada" if next else "Interfaz completa activada", 1.4)
+	_refresh_settings()
+
+func handle_interface_input(ev: InputEvent) -> bool:
+	if not ev is InputEventKey or not ev.pressed or ev.echo or ev.ctrl_pressed or ev.alt_pressed or ev.meta_pressed:
+		return false
+	# Touch shortcuts may be sent as keycode rather than physical_keycode.
+	var key: Key = ev.physical_keycode if ev.physical_keycode != KEY_NONE else ev.keycode
+	match key:
+		KEY_F9:
+			_toggle_interface()
+		KEY_F10:
+			_toggle_settings()
+		KEY_F11:
+			var q := _quality()
+			if q != null:
+				show_toast("Límite: " + q.cycle_fps(), 2.0)
+				_refresh_settings()
+		KEY_ESCAPE:
+			if not _settings.visible:
+				return false
+			_toggle_settings()
+		_:
+			return false
+	get_viewport().set_input_as_handled()
+	return true
+
+func _input(ev: InputEvent) -> void:
+	# During the settings pause the player's handler is intentionally inactive.
+	if is_instance_valid(_settings) and _settings.visible:
+		handle_interface_input(ev)
+
+func _toggle_settings() -> void:
+	if _settings.visible:
+		_settings.hide()
+		get_tree().paused = _saved_paused
+		Input.mouse_mode = _saved_pointer
+	else:
+		_saved_paused = get_tree().paused
+		_saved_pointer = Input.mouse_mode
+		get_tree().paused = true
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		_refresh_settings()
+		_settings.show()
+	_refresh_pointer_mode()
+
+func _refresh_pointer_mode() -> void:
+	if _interface_button != null:
+		_interface_button.mouse_filter = Control.MOUSE_FILTER_STOP if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED else Control.MOUSE_FILTER_IGNORE
+
+func _refresh_settings() -> void:
+	var q := _quality()
+	if q == null or _settings_summary == null:
+		return
+	_settings_summary.text = "%s · Render 3D %d%% · Efectos %s" % [q.fps_label(), int(round(q.render_scale * 100.0)), q.mode_text()]
+	_window_button.text = "Volver a ventana" if q.fullscreen else "Pantalla completa"
+	for btn in _fps_buttons.get_buttons():
+		btn.set_pressed_no_signal(int(btn.get_meta("fps")) == q.fps_limit)
+	for btn in _scale_buttons.get_buttons():
+		btn.set_pressed_no_signal(is_equal_approx(float(btn.get_meta("scale")), q.render_scale))
+
+func _add_setting_label(v: VBoxContainer, value: String) -> void:
+	var label := Label.new()
+	label.text = value
+	v.add_child(label)
+
+func _make_option_button(row: HBoxContainer, title: String, group: ButtonGroup = null) -> Button:
+	var btn := Button.new()
+	btn.text = title
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.custom_minimum_size = Vector2(70.0, 34.0)
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if group != null:
+		btn.toggle_mode = true
+		btn.button_group = group
+	row.add_child(btn)
+	return btn
+
+func _build_interface_controls() -> void:
+	_interface_button = Button.new()
+	_interface_button.text = "HUD mínimo · F9" if is_minimal() else "HUD completo · F9"
+	_interface_button.tooltip_text = "Cambiar entre las dos interfaces"
+	_interface_button.focus_mode = Control.FOCUS_NONE
+	add_child(_interface_button)
+	_interface_button.anchor_left = 1.0
+	_interface_button.anchor_right = 1.0
+	_interface_button.offset_left = -157.0
+	_interface_button.offset_right = -14.0
+	_interface_button.offset_top = 130.0
+	_interface_button.offset_bottom = 161.0
+	_interface_button.pressed.connect(_toggle_interface)
+
+	_settings = PanelContainer.new()
+	_settings.custom_minimum_size = Vector2(510.0, 0.0)
+	add_child(_settings)
+	var frame := StyleBoxFlat.new()
+	frame.bg_color = Color(0.045, 0.067, 0.10, 0.98)
+	frame.border_color = Color(0.40, 0.67, 0.66)
+	frame.set_border_width_all(1)
+	frame.set_corner_radius_all(9)
+	frame.content_margin_left = 22.0
+	frame.content_margin_right = 22.0
+	frame.content_margin_top = 17.0
+	frame.content_margin_bottom = 17.0
+	_settings.add_theme_stylebox_override("panel", frame)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	_settings.add_child(v)
+	_add_setting_label(v, "VIDEO E INTERFAZ · F10")
+	_settings_summary = Label.new()
+	v.add_child(_settings_summary)
+	_add_setting_label(v, "Límite de cuadros · no cambia la nitidez")
+	var fps_row := HBoxContainer.new()
+	v.add_child(fps_row)
+	_fps_buttons = ButtonGroup.new()
+	for value: int in QualityManager.FPS_OPTIONS:
+		var btn := _make_option_button(fps_row, str(value) if value > 0 else "Sin límite", _fps_buttons)
+		btn.set_meta("fps", value)
+		btn.pressed.connect(func():
+			var q := _quality()
+			if q != null:
+				q.set_fps_limit(value)
+				_refresh_settings()
+		)
+	_add_setting_label(v, "Escala fija de render 3D · 100% = nativa")
+	var scale_row := HBoxContainer.new()
+	v.add_child(scale_row)
+	_scale_buttons = ButtonGroup.new()
+	for value: float in QualityManager.SCALE_OPTIONS:
+		var btn := _make_option_button(scale_row, "%d%%" % int(round(value * 100.0)), _scale_buttons)
+		btn.set_meta("scale", value)
+		btn.pressed.connect(func():
+			var q := _quality()
+			if q != null:
+				q.set_render_scale(value)
+				_refresh_settings()
+		)
+	var display_row := HBoxContainer.new()
+	v.add_child(display_row)
+	_window_button = _make_option_button(display_row, "Pantalla completa")
+	_window_button.pressed.connect(func():
+		var q := _quality()
+		if q != null:
+			q.set_fullscreen(not q.fullscreen)
+			_refresh_settings()
+	)
+	var actions := HBoxContainer.new()
+	v.add_child(actions)
+	_make_option_button(actions, "Cambiar HUD").pressed.connect(_toggle_interface)
+	_make_option_button(actions, "Perfil de efectos").pressed.connect(func():
+		var q := _quality()
+		if q != null:
+			q.cycle_mode()
+			_refresh_settings()
+	)
+	_make_option_button(actions, "Volver al juego").pressed.connect(_toggle_settings)
+	_settings.hide()
+	_center_settings.call_deferred()
+	resized.connect(_center_settings)
+	_refresh_pointer_mode()
+
+func _center_settings() -> void:
+	if _settings != null:
+		var needed := _settings.get_combined_minimum_size()
+		_settings.size = needed
+		_settings.position = (get_viewport_rect().size - needed) * 0.5
 
 func show_toast(msg: String, dur: float = 5.0) -> void:
 	toast_text = msg
@@ -37,6 +230,7 @@ func show_toast(msg: String, dur: float = 5.0) -> void:
 	queue_redraw()
 
 func _process(delta: float) -> void:
+	_refresh_pointer_mode()
 	if toast_timer > 0.0:
 		toast_timer = maxf(0.0, toast_timer - delta)
 	_redraw_t += delta
@@ -61,6 +255,10 @@ func _draw() -> void:
 		return
 	var vp := get_viewport_rect().size
 	var font := ThemeDB.fallback_font
+	if is_minimal():
+		_draw_minimal(player, font, vp)
+		_draw_overlays(font, vp)
+		return
 
 	# 1. Center Crosshair
 	var center := vp * 0.5
@@ -84,7 +282,7 @@ func _draw() -> void:
 	var dc: int = int(perf_n.cur_draw_calls) if perf_n != null else 0
 	var pmode: String = str(perf_n.mode_label()) if perf_n != null else "AUTO"
 	draw_string(font, Vector2(24, 31), "SAN ANDREAS 2026  x  LEONIDA IA (GTA 6)  |  %s" % preset_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1.0, 0.84, 0.36))
-	draw_string(font, Vector2(24, 51), "FPS: %d  |  DC: %d  |  %s  |  NPCs: %d  |  Autos: %d" % [Engine.get_frames_per_second(), dc, pmode, mob_cnt, car_cnt], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.45, 0.96, 0.72))
+	draw_string(font, Vector2(24, 51), "FPS: %d  |  DC: %d  |  %s · %s  |  NPCs: %d  |  Autos: %d" % [Engine.get_frames_per_second(), dc, pmode, perf_n.fps_label() if perf_n != null else "", mob_cnt, car_cnt], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.45, 0.96, 0.72))
 
 	# 3. Top-Right Clock, Weapon, Money & Wanted Stars
 	var tr_x: float = vp.x - 252.0
@@ -226,8 +424,30 @@ func _draw() -> void:
 
 	var foot := Rect2(14, vp.y - 24, vp.x - 28, 18)
 	draw_rect(foot, Color(0.02, 0.03, 0.06, 0.78), true)
-	draw_string(font, Vector2(22, vp.y - 11), "[WASD] Mover | [RMB] Apuntar | [E] Auto | [U] 15 Autos | [G/H/X] Hablar/Provocar/Propina | [M] Mapa | [F7] Clima | [F8] Look | [F10] 60 FPS | [F1] Ayuda", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.84, 0.90, 0.96))
+	draw_string(font, Vector2(22, vp.y - 11), "[WASD] Mover | [RMB] Apuntar | [E] Auto | [U] 15 Autos | [G/H/X] Hablar/Provocar/Propina | [M] Mapa | [F7] Clima | [F8] Look | [F9] HUD | [F10] Video | [F11] FPS | [F1] Ayuda", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.84, 0.90, 0.96))
 
+	_draw_overlays(font, vp)
+
+func _draw_minimal(player: Player, font: Font, vp: Vector2) -> void:
+	if player.aiming:
+		draw_arc(vp * 0.5, 9.0, 0.0, TAU, 22, Color(1, 1, 1, 0.88), 1.5)
+	if player.health < 99.5 or player.armor > 0.5:
+		var base := Vector2(18, vp.y - 25)
+		_draw_bar(font, base, Vector2(125, 10), player.health / 100.0, Color(0.28, 0.78, 0.43), "")
+		if player.armor > 0.5:
+			_draw_bar(font, base + Vector2(0, -12), Vector2(125, 6), player.armor / 100.0, Color(0.36, 0.64, 0.85), "")
+	if player.car != null and is_instance_valid(player.car):
+		draw_string_outline(font, Vector2(vp.x - 142, vp.y - 20), "%d km/h" % int(round(player.car.speed_kmh())), HORIZONTAL_ALIGNMENT_LEFT, -1, 21, 4, Color(0.04, 0.06, 0.08))
+		draw_string(font, Vector2(vp.x - 142, vp.y - 20), "%d km/h" % int(round(player.car.speed_kmh())), HORIZONTAL_ALIGNMENT_LEFT, -1, 21, Color.WHITE)
+	var near: Mob = game.get("crosshair_mob")
+	if is_instance_valid(near) and not near.dead_flag():
+		var msg := "[G] Hablar  ·  [Y] Reclutar" if near.kind == Mob.Kind.GROVE else "[G] Hablar"
+		var x := (vp.x - font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x) * 0.5
+		draw_string_outline(font, Vector2(x, vp.y - 36), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 4, Color(0.04, 0.06, 0.08))
+		draw_string(font, Vector2(x, vp.y - 36), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
+
+func _draw_overlays(font: Font, vp: Vector2) -> void:
+	var tr_x: float = vp.x - 252.0
 	# 8. Toast Notification Banner (cleanly centered inside safe gap, zero overlap)
 	if toast_timer > 0.0 and toast_text != "":
 		var safe_max_w: float = maxf(320.0, tr_x - 32.0)
@@ -260,13 +480,13 @@ func _draw() -> void:
 		draw_rect(hr, Color(0.0, 0.88, 1.0, 0.95), false, 2.0)
 		draw_string(font, hr.position + Vector2(18, 28), "CONTROLES - GTA SAN ANDREAS x LEONIDA IA (F1 cerrar)", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1.0, 0.86, 0.28))
 		var lines := [
-			"MOVIMIENTO: WASD | Shift Sprint | Espacio Saltar | C Agacharse | Alt Rodar | F4 Vuelo",
+			"MOVIMIENTO: WASD | Shift Sprint | Espacio Saltar | C Agacharse | Alt Rodar | Ctrl+F4 Vuelo",
 			"COMBATE: 1-9 Armas reales GTA SA (Bate, Katana, Colt45, Uzi, Escopeta, AK-47, Granada, RPG)",
 			"APUNTAR: Clic Derecho (Zoom GTA 6) | Clic Izquierdo Disparar / Golpear / Romper props",
 			"IA SOCIAL GTA 6: Apunta a un NPC -> [G] Saludar | [H] Provocar | [Y] Reclutar Grove Street",
 			"VEHICULOS: [E/F] Subir/Bajar | [U] Spawnear 15 autos reales | [Shift] Nitro | [Space] Drift | [H] Hidraulica",
 			"MUNDO: [M] Viaje Rapido (9 lugares) | [K] Cambiar Skin (27 peds) | [V] Camara | [F8] Look GTA 6 | [T] Hora",
-			"EXTRAS: [F5] Curar y quitar estrellas | [F9] Silenciar Audio"
+			"EXTRAS: [F9] Cambiar HUD | [F10] Video | [F11] Límite de FPS"
 		]
 		for i in lines.size():
 			draw_string(font, hr.position + Vector2(18, 60 + i * 32), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.90, 0.95, 1.0))

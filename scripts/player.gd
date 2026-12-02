@@ -182,8 +182,10 @@ func _show_block_catalog() -> void:
 func _apply_skin(idx: int) -> void:
 	skin_idx = posmod(idx, maxi(1, skins.size()))
 	for c in ped_holder.get_children():
+		ped_holder.remove_child(c)
 		c.queue_free()
-	if human != null and is_instance_valid(human):
+	if is_instance_valid(human):
+		human.visible = false
 		human.queue_free()
 	human = null
 	animator = null
@@ -505,8 +507,12 @@ func _walk(delta: float) -> void:
 		if Input.is_physical_key_pressed(KEY_CTRL): up -= 1.0
 		velocity = dir * spd * 3.0 + Vector3(0, up * 16.0, 0)
 	else:
-		velocity.x = dir.x * spd
-		velocity.z = dir.z * spd
+		var planar := Vector2(velocity.x, velocity.z)
+		var wanted := Vector2(dir.x, dir.z) * spd
+		var accel: float = (27.0 if is_on_floor() else 10.0) if dir.length_squared() > 0.01 else 34.0
+		planar = planar.move_toward(wanted, accel * delta)
+		velocity.x = planar.x
+		velocity.z = planar.y
 		if is_on_floor():
 			if _fall_v < -16.0:
 				damage((-_fall_v - 16.0) * 6.0, Vector3.ZERO)
@@ -516,16 +522,25 @@ func _walk(delta: float) -> void:
 			velocity.y = maxf(velocity.y - 20.5 * delta, -22.0)
 			_fall_v = velocity.y
 	move_and_slide()
+	var real := get_real_velocity()
+	var flat := Vector3(real.x, 0.0, real.z)
+	var hspd := flat.length()
+	var travel := flat.normalized()
+	var forward: float = travel.dot(body_root.global_basis.z)
+	var side: float = travel.dot(body_root.global_basis.x)
 
 	if animator != null:
 		var w: Dictionary = current_weapon()
 		var holding_gun: bool = (not bool(w.get("melee", false))) and (not bool(w.get("block", false))) and (not bool(w.get("grenade", false)))
 		var is_2h: bool = str(w.get("model", "")) in ["ak47", "chromegun", "rocketla", "katana"]
-		var hspd: float = Vector2(get_real_velocity().x, get_real_velocity().z).length()
 		animator.update(delta, {
 			"speed": hspd,
 			"sprint": want_sprint,
 			"grounded": is_on_floor(),
+			"vertical_speed": velocity.y,
+			"travel_forward": forward,
+			"travel_side": side,
+			"head_pitch": -pitch * (0.30 if aiming else 0.16),
 			"aiming": aiming,
 			"holding_gun": holding_gun,
 			"two_handed": is_2h,
@@ -534,10 +549,9 @@ func _walk(delta: float) -> void:
 			"mode": "aim" if aiming else ("run" if want_sprint else ("walk" if hspd > 0.35 else "idle"))
 		})
 	elif human != null:
-		var hspd: float = Vector2(get_real_velocity().x, get_real_velocity().z).length()
 		var amode: String = "aim" if aiming else ("run" if want_sprint else ("walk" if hspd > 0.35 else "idle"))
-		if crouching: amode = "hands_up"
-		human.animate(delta, hspd, amode, {"air": not is_on_floor() and not fly, "pitch": pitch, "turn": _turn_rate})
+		if crouching: amode = "crouch"
+		human.animate(delta, hspd, amode, {"air": not is_on_floor() and not fly, "vertical_speed": velocity.y, "travel_forward": forward, "travel_side": side, "pitch": pitch, "turn": _turn_rate})
 
 func _update_camera(delta: float) -> void:
 	var target_fov: float = 52.0 if aiming else (76.0 if (car != null and car.speed_kmh() > 60.0) else 70.0)

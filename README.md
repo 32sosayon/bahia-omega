@@ -21,6 +21,16 @@ godot --headless --path . -- --selftest
 ```
 El informe de la prueba indica el modo utilizado y se escribe en la carpeta de datos de usuario de Godot. Un código de salida distinto de cero significa que no pasó.
 
+## Actualización: interfaz y ciudad
+
+- **F9 / botón HUD:** alterna entre vista completa y mínima; los avisos de interacción siguen disponibles. **F10:** ajustes de video. **F11:** alterna el límite de FPS (24, 30, 40, 60 o sin límite). La resolución interna es independiente: empieza en 100%. Un límite no garantiza ese rendimiento si el equipo no puede sostenerlo.
+- **F5:** inicia la ruta **Postales de Los Santos**. Acércate a los tres puntos y pulsa **O** en cada uno. Puedes usar el viaje rápido de **M**. Las capturas quedan en la carpeta local de datos de Godot, en `postales/`.
+- **L**, dentro de un auto: boletín de Radio Bahía con avisos locales de clima y patrullas.
+- El viaje rápido busca suelo cercano al punto previsto y evita colocar al jugador muy por encima de la calle. Si faltan datos, busca un punto conocido.
+- Las animaciones ajustan los pasos a la velocidad y apoyan el pie durante la zancada; se probaron tres esqueletos originales.
+
+Postales y boletines son adaptaciones originales para Bahía Omega, inspiradas en [los lugares de Leonida](https://www.rockstargames.com/VI/only-in-leonida), [las postales oficiales](https://www.rockstargames.com/VI/downloads/artwork-wallpapers) y [la radio de GTA VI](https://www.rockstargames.com/newswire/article/o3982oa93a23k4/the-music-of-grand-theft-auto-vi-in-game-radio-stations). No incluyen el mapa, código, personajes ni música de GTA VI.
+
 ## Actualización: noche, NPC y construcción
 
 - **F8:** cambia entre los looks; el preset **Noche natural** y el ciclo de 24 h usan luz ambiental más neutra y farolas cálidas. Se retiraron los adornos de neón añadidos a Grove Street.

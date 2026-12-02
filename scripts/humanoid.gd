@@ -339,6 +339,7 @@ func recoil() -> void:
 	recoil_t = 0.14
 
 ## extra (opcional): air (bool), pitch (mirada vertical, rad), turn (rad/s de giro del cuerpo)
+var _without_floor := 0.0
 func animate(delta: float, speed: float, mode: String, extra: Dictionary = {}) -> void:
 	if pelvis == null:
 		return
@@ -396,6 +397,22 @@ func animate(delta: float, speed: float, mode: String, extra: Dictionary = {}) -
 			if armed:
 				r_sh = Vector3(-1.5, 0, 0.1)
 				r_el = Vector3(-0.05, 0, 0)
+		"crouch":
+			py -= 0.27 * s
+			lean = 0.25
+			l_hip = -0.44
+			r_hip = -0.44
+			l_kn = 0.65
+			r_kn = 0.65
+			l_sh = Vector3(-0.28, 0, -0.08)
+			r_sh = Vector3(-0.28, 0, 0.08)
+			l_el.x = -0.22
+			r_el.x = -0.22
+			if speed > 0.2:
+				phase += delta * speed * 3.2
+				var n := sin(phase) * 0.22 * float(extra.get("travel_forward", 1.0))
+				l_hip += n
+				r_hip -= n
 		"hands_up":
 			l_sh = Vector3(-2.75, 0, -0.3)
 			r_sh = Vector3(-2.75, 0, 0.3)
@@ -459,7 +476,10 @@ func animate(delta: float, speed: float, mode: String, extra: Dictionary = {}) -
 		l_sh.x = -0.6
 		r_sh.x = -0.6
 	# --- extras: salto/aterrizaje, mirada vertical, giro, retroceso, respiracion
-	var air: bool = bool(extra.get("air", false))
+	var off_floor: bool = bool(extra.get("air", false))
+	var vy: float = float(extra.get("vertical_speed", 0.0))
+	_without_floor = _without_floor + delta if off_floor else 0.0
+	var air: bool = off_floor and (_without_floor > 0.10 or vy > 1.4 or vy < -2.5)
 	if air:
 		l_hip = -0.5
 		r_hip = 0.35

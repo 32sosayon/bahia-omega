@@ -24,6 +24,11 @@ var _cur_rot: Array[Vector3] = []
 var _cur_pelvis_y: float = 0.93
 var _left_arm_drop_adjust: float = 0.0
 var _right_arm_drop_adjust: float = 0.0
+var _time_without_ground: float = 0.0
+var _landing_t: float = 0.0
+var _was_airborne := false
+var _foot_blend: float = 0.0
+var _rest_feet: Array[Vector3] = []
 
 func _init(p_skel: Skeleton3D, p_side_sign: float = 1.0, p_base_pelvis_y: float = 0.93) -> void:
 	skel = p_skel
@@ -43,6 +48,9 @@ func _init(p_skel: Skeleton3D, p_side_sign: float = 1.0, p_base_pelvis_y: float 
 		_right_arm_drop_adjust = _calibrated_drop(6, -DROP_Z * side_sign) + DROP_Z * side_sign
 		_cur_rot[3].z += _left_arm_drop_adjust
 		_cur_rot[5].z += _right_arm_drop_adjust
+		# The imported rigs store rest translations in the normal skeleton hierarchy.
+		if skel.get_bone_parent(9) == 8 and skel.get_bone_parent(12) == 11:
+			_rest_feet = [skel.get_bone_global_rest(9).origin, skel.get_bone_global_rest(12).origin]
 		_apply_immediate()
 
 func _calibrated_drop(forearm: int, fallback: float) -> float:
@@ -85,7 +93,16 @@ func update(dt: float, state: Dictionary) -> void:
 	var spd: float = float(state.get("speed", 0.0))
 	var mode: String = str(state.get("mode", "idle"))
 	var sprint: bool = bool(state.get("sprint", false)) or mode == "run" or mode == "flee"
-	var grounded: bool = bool(state.get("grounded", true))
+	var on_floor := bool(state.get("grounded", true))
+	var vertical_speed := float(state.get("vertical_speed", 0.0))
+	_time_without_ground = 0.0 if on_floor else _time_without_ground + dt
+	# Small floor gaps on curbs and seams shouldn't continually replay a jump.
+	var grounded := on_floor or (_time_without_ground < 0.10 and vertical_speed < 1.4 and vertical_speed > -2.5)
+	if on_floor and _was_airborne:
+		_landing_t = 0.18
+	else:
+		_landing_t = maxf(0.0, _landing_t - dt)
+	_was_airborne = not grounded
 	var aiming: bool = bool(state.get("aiming", false)) or mode == "aim"
 	var holding_gun: bool = bool(state.get("holding_gun", false))
 	var two_handed: bool = bool(state.get("two_handed", false))
@@ -290,6 +307,16 @@ func update(dt: float, state: Dictionary) -> void:
 		r_fa.x = 0.22
 		l_th.z = 0.03; r_th.z = -0.03
 
+	var plant := grounded and not dead_pose and roll_timer <= 0.0 and stagger_t <= 0.0 and mode in ["idle", "walk", "run", "jog", "flee", "aim", "crouch", "text"]
+	if plant and is_moving:
+		# Extra vertical reach so the straight support leg remains on the road.
+		var reach: float = stride * (0.44 if sprint else 0.56) * 0.5 * weight
+		pel_y -= clampf(reach * reach * 0.36, 0.0, 0.13)
+	if _landing_t > 0.0 and not dead_pose:
+		var settle: float = sin((1.0 - _landing_t / 0.18) * PI)
+		pel_y -= settle * 0.09
+		spine.x += settle * 0.06
+
 	# Upper-body weapon aim / low-ready carry / 3-hit melee combo (ALL +X FORWARD!)
 	if not dead_pose and roll_timer <= 0.0 and mode != "hands_up" and mode != "phone" and mode != "film":
 		if aiming or (holding_gun and recoil > 0.05):
@@ -361,3 +388,50 @@ func update(dt: float, state: Dictionary) -> void:
 	for i in 13:
 		_cur_rot[i] = _cur_rot[i].lerp(targets[i], blend)
 		skel.set_bone_pose_rotation(i, Quaternion.from_euler(_cur_rot[i]))
+
+	_foot_blend = move_toward(_foot_blend, 1.0 if plant else 0.0, dt * (14.0 if plant else 20.0))
+	if _rest_feet.size() == 2 and plant and _foot_blend > 0.001:
+		var travel := Vector3(-side, 0.0, -forward)
+		if travel.length_squared() > 0.001:
+			travel = travel.normalized()
+		var duty := 0.44 if sprint else 0.56
+		var reach: float = stride * duty * 0.5 * weight if is_moving else 0.0
+		var step: float = fposmod(phase / TAU, 1.0)
+		_solve_foot(7, 8, 9, _foot_target(_rest_feet[0], travel, step, duty, reach, weight), _foot_blend)
+		_solve_foot(10, 11, 12, _foot_target(_rest_feet[1], travel, fposmod(step + 0.50, 1.0), duty, reach, weight), _foot_blend)
+
+func _foot_target(rest: Vector3, travel: Vector3, u: float, duty: float, reach: float, weight: float) -> Vector3:
+	if u < duty:
+		# Linear stance exactly counters on-ground body motion at steady speed.
+		return rest + travel * lerpf(reach, -reach, u / duty)
+	var swing := (u - duty) / (1.0 - duty)
+	return rest + travel * lerpf(-reach, reach, smoothstep(0.0, 1.0, swing)) + Vector3.UP * sin(swing * PI) * minf(reach * 0.55, 0.21) * weight
+
+func _solve_foot(hip: int, knee: int, foot: int, target: Vector3, blend: float) -> void:
+	var hip_pose := skel.get_bone_global_pose(hip)
+	var knee_rest := skel.get_bone_rest(knee).origin
+	var foot_rest := skel.get_bone_rest(foot).origin
+	var upper := knee_rest.length()
+	var lower := foot_rest.length()
+	if upper < 0.15 or lower < 0.15:
+		return
+	var ray := target - hip_pose.origin
+	if ray.length_squared() < 0.001:
+		return
+	var direction := ray.normalized()
+	var distance := clampf(ray.length(), absf(upper - lower) + 0.015, upper + lower - 0.006)
+	var a: float = (upper * upper + distance * distance - lower * lower) / (2.0 * distance)
+	var bend := sqrt(maxf(0.0, upper * upper - a * a))
+	var pole := Vector3.FORWARD - direction * direction.dot(Vector3.FORWARD)
+	if pole.length_squared() < 0.001:
+		return
+	var knee_pos := hip_pose.origin + direction * a + pole.normalized() * bend
+	var ankle_pos := hip_pose.origin + direction * distance
+	var parent_rot := skel.get_bone_global_pose(skel.get_bone_parent(hip)).basis.get_rotation_quaternion()
+	var hip_rot := Quaternion(knee_rest.normalized(), (parent_rot.inverse() * (knee_pos - hip_pose.origin)).normalized())
+	var knee_parent := parent_rot * hip_rot
+	var knee_rot := Quaternion(foot_rest.normalized(), (knee_parent.inverse() * (ankle_pos - knee_pos)).normalized())
+	var feet_rot := (knee_parent * knee_rot).inverse()
+	skel.set_bone_pose_rotation(hip, skel.get_bone_pose_rotation(hip).slerp(hip_rot, blend))
+	skel.set_bone_pose_rotation(knee, skel.get_bone_pose_rotation(knee).slerp(knee_rot, blend))
+	skel.set_bone_pose_rotation(foot, skel.get_bone_pose_rotation(foot).slerp(feet_rot, blend))

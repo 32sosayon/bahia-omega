@@ -391,6 +391,7 @@ func _physics_process(delta: float) -> void:
 				"travel_forward": forward.dot(travel),
 				"travel_side": side.dot(travel),
 				"grounded": mob.is_on_floor(),
+				"vertical_speed": mob.velocity.y,
 				"aiming": aname == "aim",
 				"holding_gun": show_gun,
 				"two_handed": is_2h,
@@ -399,7 +400,7 @@ func _physics_process(delta: float) -> void:
 				"head_pitch": head_pitch
 			})
 		elif mob.human != null:
-			mob.human.animate(delta, hspd, aname, {"punch_progress": 1.0 - _melee_pose / 0.30})
+			mob.human.animate(delta, hspd, aname, {"punch_progress": 1.0 - _melee_pose / 0.30, "air": not mob.is_on_floor(), "vertical_speed": mob.velocity.y, "travel_forward": forward.dot(travel), "travel_side": side.dot(travel), "turn": _turn_rate})
 
 	if mob.global_position.y < -22.0:
 		mob.queue_free()

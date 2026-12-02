@@ -12,6 +12,7 @@ const GTA6HudScript := preload("res://scripts/gta6_hud.gd")
 const PhysicsModScript := preload("res://scripts/physics_mod.gd")
 const SARemasterScript := preload("res://scripts/sa_remaster.gd")
 const LifeScript := preload("res://scripts/life_systems.gd")
+const CityExtrasScript := preload("res://scripts/city_extras.gd")
 
 const DAY_LENGTH := 420.0
 const SPAWN := Vector3(0.0, 2.5, 2.0)      # Grove Street (cul-de-sac origin)
@@ -115,11 +116,17 @@ var crosshair_mob: Mob = null
 var event_blip_pos := Vector3.ZERO
 var event_blip_ttl: float = 0.0
 
+var city_extras: Node3D
 var show_map_menu: bool = false
 var show_help_menu: bool = false
 var _spawn_car_idx: int = 0
 var _teleport_pending: bool = false
 var _teleport_target := Vector3.ZERO
+var _teleport_origin := Vector3.ZERO
+var _teleport_wait := 0.0
+var _teleport_retries := 0
+var _checkpoint_safe := Vector3.ZERO
+var _checkpoint_clock := 0.0
 var _spawn_t: float = 0.0
 var _crosshair_t: float = 0.0
 var _respawn_t: float = -1.0
@@ -218,6 +225,9 @@ func _ready() -> void:
 	add_child(interiors_node)
 	interiors_node.setup(self, life)
 	life.interiors = interiors_node
+	city_extras = CityExtrasScript.new()
+	add_child(city_extras)
+	city_extras.setup(self)
 	toast("🌴 GTA: Vice City x Leonida IA | [WASD] Mover | [E] Auto | [G/H] Hablar | [M] Mapa | [F8] Cambiar Look | [U] Spawn Auto")
 
 # ---------------------------------------------------------------- environment & GTA 6 look
@@ -377,6 +387,13 @@ func advance_time() -> void:
 func handle_menu_input(ev: InputEvent) -> bool:
 	if not (ev is InputEventKey) or not ev.pressed or ev.echo:
 		return false
+	if ev.physical_keycode == KEY_F9 and ev.ctrl_pressed:
+		if audio_engine != null:
+			audio_engine.muted = not audio_engine.muted
+			toast("Audio: " + ("SILENCIADO" if audio_engine.muted else "ACTIVO"))
+		return true
+	if hud != null and hud.has_method("handle_interface_input") and hud.handle_interface_input(ev):
+		return true
 	match ev.physical_keycode:
 		KEY_F1:
 			show_help_menu = not show_help_menu
@@ -394,28 +411,20 @@ func handle_menu_input(ev: InputEvent) -> bool:
 			_apply_visual_preset(visual_preset_idx + 1)
 			toast("Look Visual GTA 6: " + visual_preset_name)
 			return true
-		KEY_F10:
-			if perf_mgr != null:
-				toast("Rendimiento: " + perf_mgr.cycle_mode())
-			return true
-		KEY_F11:
-			if perf_mgr != null:
-				toast("Modo: " + perf_mgr.toggle_cine())
-			return true
 		KEY_U:
 			_spawn_next_vehicle()
 			return true
 		KEY_F5:
-			player.health = 100.0
-			player.armor = 100.0
-			heat = 0.0
-			play_sfx("cash", -7.0, 1.1)
-			toast("Salud/Blindaje al 100% y estrellas limpias!")
+			if city_extras != null and _started:
+				city_extras.toggle_tour()
 			return true
-		KEY_F9:
-			if audio_engine != null:
-				audio_engine.muted = not audio_engine.muted
-				toast("Audio: " + ("SILENCIADO" if audio_engine.muted else "ACTIVO"))
+		KEY_O:
+			if city_extras != null and _started:
+				city_extras.take_photo()
+			return true
+		KEY_L:
+			if city_extras != null and _started:
+				city_extras.tune_bulletin()
 			return true
 	if show_map_menu:
 		var idx: int = -1
@@ -434,13 +443,21 @@ func _teleport_to_landmark(idx: int) -> void:
 	var lm: Dictionary = world.assets.landmarks[idx]
 	var p: Array = lm.get("pos", [0, 2, 0])
 	var dst := Vector3(float(p[0]), float(p[1]) + 2.5, float(p[2]))
+	# The legacy downtown anchor sits inside a building. Use its measured street.
+	if idx == 1 and world.is_sa:
+		dst = CityExtrasScript.SITES[1]["pos"]
+	if not _started or _teleport_pending:
+		return
 	if player.car != null:
 		player.force_exit_car(false)
+	_teleport_origin = player.global_position
 	player.global_position = dst + Vector3(0, 14.0, 0)
 	player.velocity = Vector3.ZERO
 	player.enabled = false
 	_teleport_target = dst
 	_teleport_pending = true
+	_teleport_wait = 0.0
+	_teleport_retries = 0
 	world.force_reload_around(dst)
 	play_sfx("ui", -7.0, 1.15)
 	toast("Viaje rapido -> %s (%s)..." % [str(lm.get("name", "San Andreas")), str(lm.get("region", ""))])
@@ -461,7 +478,7 @@ func _spawn_next_vehicle() -> void:
 # ---------------------------------------------------------------- main loop
 func _process(delta: float) -> void:
 	var focus := player.global_position
-	world.update_around(focus)
+	world.update_around(_teleport_target if _teleport_pending else focus)
 	if bool(VISUAL_PRESETS[visual_preset_idx].get("dynamic", false)):
 		_update_dynamic_daynight(delta)
 	water.global_position = Vector3(focus.x, -13.6, focus.z)
@@ -469,15 +486,32 @@ func _process(delta: float) -> void:
 	if event_blip_ttl > 0.0:
 		event_blip_ttl = maxf(0.0, event_blip_ttl - delta)
 
-	if _teleport_pending and world.is_ready_at(_teleport_target):
-		var gy: float = _ground_at(_teleport_target.x, _teleport_target.z)
-		if gy < -20.0:
-			gy = _teleport_target.y
-		player.global_position = Vector3(_teleport_target.x, gy + 0.4, _teleport_target.z)
-		player.velocity = Vector3.ZERO
-		player.enabled = true
-		world.fast_load = false
-		_teleport_pending = false
+	if _teleport_pending:
+		_teleport_wait += delta
+		if world.is_ready_at(_teleport_target):
+			var ground := _find_nearby_ground(_teleport_target)
+			if ground.is_finite():
+				player.global_position = ground + Vector3.UP * 0.4
+				player.velocity = Vector3.ZERO
+				player.enabled = true
+				_checkpoint_safe = player.global_position
+				world.fast_load = false
+				_teleport_pending = false
+		if _teleport_pending and _teleport_wait > 12.0:
+			_teleport_wait = 0.0
+			_teleport_retries += 1
+			if _teleport_retries <= 2:
+				_teleport_target = _teleport_origin if _teleport_retries == 1 else _spawn_point
+				world.force_reload_around(_teleport_target)
+				toast("No encontré suelo seguro en el destino; volvemos a un punto conocido.")
+			else:
+				# No infinite retry loop if the user's map files are incomplete.
+				player.global_position = _spawn_point + Vector3.UP
+				player.velocity = Vector3.ZERO
+				player.enabled = true
+				world.fast_load = false
+				_teleport_pending = false
+				toast("El mapa no encontró la colisión esperada cerca del destino.")
 
 	if not _started and world.is_ready_at(_spawn_point):
 		var gy0: float = _ground_at(_spawn_point.x, _spawn_point.z)
@@ -488,6 +522,7 @@ func _process(delta: float) -> void:
 				player.global_position = Vector3(_spawn_point.x, gy0 + 0.25, _spawn_point.z)
 				player.velocity = Vector3.ZERO
 			player.enabled = true
+			_checkpoint_safe = player.global_position
 			if remaster != null and world.is_sa:
 				remaster.build_grove_2026(Callable(self, "_ground_at"))
 				remaster.set_night_lights(is_night_or_dusk())
@@ -512,10 +547,22 @@ func _process(delta: float) -> void:
 			player.respawn(Vector3(_spawn_point.x, maxf(gy_r, 0.0) + 0.3, _spawn_point.z))
 			heat = 0.0
 
-	if _started and player.car == null and not player.dead and player.global_position.y < -25.0:
-		player.global_position = Vector3(player.global_position.x, 40.0, player.global_position.z)
-		player.velocity = Vector3.ZERO
-		toast("Rescatado del vacio")
+	if _started and not _teleport_pending and player.car == null and not player.dead:
+		_checkpoint_clock -= delta
+		if _checkpoint_clock <= 0.0:
+			_checkpoint_clock = 0.5
+			if player.is_on_floor() and player.global_position.y > -16.0:
+				_checkpoint_safe = player.global_position
+		if player.global_position.y < -25.0:
+			_teleport_target = _checkpoint_safe
+			_teleport_origin = _spawn_point
+			_teleport_pending = true
+			_teleport_wait = 0.0
+			_teleport_retries = 0
+			player.enabled = false
+			player.velocity = Vector3.ZERO
+			world.force_reload_around(_teleport_target)
+			toast("Volviste al último punto con suelo.")
 
 	_debug_hooks()
 
@@ -528,6 +575,21 @@ func _update_crosshair_mob() -> void:
 		crosshair_mob = th["collider"] as Mob
 
 # ---------------------------------------------------------------- spawning
+# A short local ray avoids picking distant rooftops or the global safety plane.
+func _find_nearby_ground(dst: Vector3) -> Vector3:
+	for radius: float in [0.0, 3.0, 7.0, 14.0, 24.0, 36.0]:
+		for i in (1 if radius == 0.0 else 8):
+			var off := Vector2.from_angle(float(i) * TAU / 8.0) * radius
+			var p := dst + Vector3(off.x, 0, off.y)
+			var ray := PhysicsRayQueryParameters3D.create(p + Vector3.UP * 8.0, p - Vector3.UP * 18.0, 1)
+			var hit := get_world_3d().direct_space_state.intersect_ray(ray)
+			if not hit.is_empty():
+				var floor_pos: Vector3 = hit["position"]
+				var floor_normal: Vector3 = hit["normal"]
+				if floor_normal.y > 0.60 and floor_pos.y > -17.0:
+					return floor_pos
+	return Vector3.INF
+
 func _ground_at(x: float, z: float) -> float:
 	var q := PhysicsRayQueryParameters3D.create(Vector3(x, 420.0, z), Vector3(x, -30.0, z), 1)
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
@@ -1271,15 +1333,12 @@ func _run_selftest() -> void:
 	# Diagnostico del mapa: ¿hay malla fusionada, donde esta y que hay bajo el jugador?
 	var rmi: MeshInstance3D = world._render_mi
 	report["render_mi"] = rmi != null
-	if rmi != null and rmi.mesh != null:
-		var texture_count := 0
-		for i in rmi.mesh.get_surface_count():
-			var mat := rmi.mesh.surface_get_material(i)
-			if mat is StandardMaterial3D and mat.albedo_texture != null:
-				texture_count += 1
-		report["textured_surfaces"] = texture_count
-		report["render_surfaces"] = rmi.mesh.get_surface_count()
-		var ab: AABB = rmi.mesh.get_aabb()
+	if rmi != null and rmi.mesh != null and world.has_method("get_render_stats"):
+		var render_stats: Dictionary = world.get_render_stats()
+		report["render_batches"] = render_stats.get("batches", 0)
+		report["render_surfaces"] = render_stats.get("surfaces", 0)
+		report["textured_surfaces"] = render_stats.get("textured_surfaces", 0)
+		var ab: AABB = render_stats.get("bounds", AABB())
 		report["render_aabb_pos"] = str(ab.position)
 		report["render_aabb_size"] = str(ab.size)
 		report["render_visible"] = rmi.is_visible_in_tree()
