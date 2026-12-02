@@ -31,3 +31,13 @@ El informe de la prueba indica el modo utilizado y se escribe en la carpeta de d
 - Bug: `SAMap._process` fallaba al leer un trozo ya descargado ("previously freed instance").
 - Herramientas de prueba en `tools/`: `car_test.gd` (mide aceleracion/frenada/giro/choque), `char_shot.gd` (captura del personaje), `clouds_test.gd`.
 - Interiores: [T] junto a una tienda 24/7, el banco o Ammu-Nation para entrar. Dentro: estantes, mostrador y dependiente que te mira y se asusta; mantener [R] cerca del mostrador = atraco (mas rapido que fuera); [B] compra/vende; [T] cerca de la puerta azul = salir. Codigo: `scripts/interiors.gd`.
+
+### Comprobación del arranque en Linux
+
+```sh
+sh jugar.sh --check                    # importa y ejecuta la autoprueba sin interfaz
+sh jugar.sh                            # abre el juego
+GODOT=/ruta/Godot_v4.7 sh jugar.sh       # usa otro binario
+```
+
+Para el mapa externo, define `BAHIA_GAMEDATA` con la carpeta que contiene `sa/world_meta.json` y `sa/world_chunks/` (respeta las mayúsculas). Si no tienes esos recursos, no definas esa variable: Costa Violeta funciona sin ellos. Para evitar dudas sobre el directorio actual, usa rutas absolutas en `GODOT` y `BAHIA_GAMEDATA`.
