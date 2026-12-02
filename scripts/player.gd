@@ -5,6 +5,8 @@ extends CharacterBody3D
 ## Grove Street homie recruitment, and vehicle driving.
 
 const PedAnimatorScript := preload("res://scripts/ped_animator.gd")
+const VoxelProfile := preload("res://scripts/kit/voxel_profile.gd")
+const VoxelAvatar := preload("res://scripts/kit/voxel_avatar.gd")
 const ElytraFlight := preload("res://scripts/kit/elytra_flight.gd")
 
 const SLOTS := ["Bate", "Katana", "Colt 45", "Micro Uzi", "Escopeta", "AK-47", "Granada", "RPG", "Bloque"]
@@ -47,6 +49,9 @@ var first_person: bool = false
 var fly: bool = false
 var elytra := ElytraFlight.new()
 var _elytra_mesh: MeshInstance3D
+var _voxel_actor: Node3D
+var _voxel_mode := false
+var _voxel_skin := 0
 var crouching: bool = false
 var aiming: bool = false
 var slot: int = 2           # Start with Colt .45 ready
@@ -134,7 +139,11 @@ func _ready() -> void:
 	muzzle_light.visible = false
 	body_root.add_child(muzzle_light)
 
+	_voxel_skin = VoxelProfile.current_skin()
+	_choose_block(VoxelProfile.block_index(), false)
 	_apply_skin(0)
+	if VoxelProfile.avatar_enabled() or OS.get_cmdline_user_args().has("--voxel-avatar"):
+		set_voxel_avatar(true, false)
 
 	cam = Camera3D.new()
 	cam.top_level = true
@@ -177,6 +186,46 @@ func _create_elytra_mesh() -> MeshInstance3D:
 	vis.visible = false
 	return vis
 
+func is_voxel_avatar() -> bool:
+	return _voxel_mode
+
+func set_voxel_avatar(active: bool, persist: bool = true) -> void:
+	if body_root == null or (active and (car != null or dead or not enabled and cam != null)):
+		return
+	_voxel_mode = active
+	if active:
+		_voxel_skin = VoxelProfile.current_skin()
+		if _voxel_actor == null:
+			_voxel_actor = VoxelAvatar.new()
+			body_root.add_child(_voxel_actor)
+		_voxel_actor.setup(_voxel_skin)
+	if is_instance_valid(_voxel_actor):
+		_voxel_actor.visible = active
+	ped_holder.visible = not active
+	if is_instance_valid(human):
+		human.visible = not active
+	if active:
+		first_person = false
+		if cam_mode == 2:
+			cam_mode = 0
+	if persist:
+		VoxelProfile.set_avatar(active)
+
+func _voxel_launch() -> bool:
+	if not _voxel_mode or not is_on_floor() or elytra.active:
+		return false
+	elytra.land()
+	if not elytra.toggle(false, 0.0) or not elytra.request_boost():
+		return false
+	# A short in-game jump feeds the same bounded glider as an airborne start.
+	velocity.y = 7.5
+	aiming = false
+	crouching = false
+	first_person = false
+	if cam_mode == 2: cam_mode = 0
+	_set_elytra_visual()
+	return true
+
 func _set_elytra_visual() -> void:
 	if is_instance_valid(_elytra_mesh):
 		_elytra_mesh.visible = elytra.active and car == null and not dead
@@ -184,6 +233,10 @@ func _set_elytra_visual() -> void:
 
 func _toggle_elytra() -> void:
 	if not enabled or dead or car != null or fly:
+		return
+	if _voxel_launch():
+		if game != null:
+			game.toast("Despegue voxel · Mayús+Espacio: cohete (%d)" % elytra.rockets)
 		return
 	if elytra.toggle(is_on_floor(), velocity.y):
 		if elytra.active:
@@ -204,6 +257,8 @@ func _boost_elytra() -> void:
 		game.toast("Sin cohetes: aterriza para recargar")
 
 func current_skin_name() -> String:
+	if _voxel_mode:
+		return "VOXEL %02d" % (_voxel_skin + 1)
 	if skins.is_empty():
 		return "FAM1"
 	return skins[skin_idx % skins.size()].to_upper()
@@ -221,6 +276,8 @@ func current_weapon() -> Dictionary:
 func _choose_block(index: int, announce: bool = true) -> void:
 	_block_selection = posmod(index, _block_palette.size())
 	_block_weapon["name"] = Blocks.NAMES[_block_palette[_block_selection]]
+	if announce:
+		VoxelProfile.set_block_index(_block_selection)
 	if announce and game != null:
 		game.toast("Bloque: %s | clic derecho coloca" % _block_weapon["name"])
 
@@ -264,6 +321,10 @@ func _apply_skin(idx: int) -> void:
 		human = Humanoid.new()
 		body_root.add_child(human)
 		human.build_from(Humanoid.player_look())
+	if _voxel_mode:
+		ped_holder.hide()
+		if is_instance_valid(human):
+			human.hide()
 	_refresh_weapon_mesh()
 
 func _refresh_weapon_mesh() -> void:
@@ -311,7 +372,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			slot = k - KEY_1
 			_refresh_weapon_mesh()
 			if slot == 8:
-				_choose_block(_block_selection, false)
+				_choose_block(VoxelProfile.block_index(), false)
 				if game != null:
 					game.toast("Bloques: TAB abre el catálogo · RePág/AvPág cambia · clic derecho coloca")
 		if slot == 8 and car == null:
@@ -349,9 +410,20 @@ func _unhandled_input(ev: InputEvent) -> void:
 				if car == null and is_on_floor() and animator != null:
 					animator.trigger_roll()
 			KEY_K:
-				_apply_skin(skin_idx + 1)
-				if game != null:
-					game.toast("Skin: " + current_skin_name())
+				if ev.ctrl_pressed:
+					set_voxel_avatar(not _voxel_mode)
+					if game != null:
+						game.toast("Avatar voxel · N para despegar" if _voxel_mode else "Avatar de San Andreas")
+				elif _voxel_mode and is_instance_valid(_voxel_actor):
+					_voxel_skin = posmod(_voxel_skin + 1, VoxelProfile.SKINS)
+					VoxelProfile.set_skin(_voxel_skin)
+					_voxel_actor.setup(_voxel_skin)
+					if game != null:
+						game.toast(current_skin_name())
+				else:
+					_apply_skin(skin_idx + 1)
+					if game != null:
+						game.toast("Skin: " + current_skin_name())
 			KEY_G:
 				if car != null:
 					if game != null and game.has_method("play_sfx"):
@@ -611,7 +683,9 @@ func _walk(delta: float) -> void:
 	var forward: float = travel.dot(body_root.global_basis.z)
 	var side: float = travel.dot(body_root.global_basis.x)
 
-	if animator != null:
+	if _voxel_mode and is_instance_valid(_voxel_actor):
+		_voxel_actor.animate(delta, hspd, elytra.active, is_on_floor(), crouching)
+	elif animator != null:
 		var w: Dictionary = current_weapon()
 		var holding_gun: bool = (not bool(w.get("melee", false))) and (not bool(w.get("block", false))) and (not bool(w.get("grenade", false)))
 		var is_2h: bool = str(w.get("model", "")) in ["ak47", "chromegun", "rocketla", "katana"]
@@ -657,7 +731,7 @@ func _update_camera(delta: float) -> void:
 		return
 	if car == null and not dead:
 		body_root.visible = true
-	var base_d: float = 2.4 if aiming else (3.2 if cam_mode == 1 else cam_dist)
+	var base_d: float = 5.2 if (_voxel_mode and elytra.active) else (2.4 if aiming else (3.2 if cam_mode == 1 else cam_dist))
 	var dist: float = base_d * (1.65 if car != null else 1.0)
 	var to := target + cb.z * dist
 	var q := PhysicsRayQueryParameters3D.create(target, to, 1, [get_rid()])

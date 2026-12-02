@@ -33,3 +33,15 @@ de particionado y persistencia se atribuye a [MCPY Save](https://github.com/obiw
 élitras al descender y **Mayús+Espacio** usa un cohete (tres por vuelo).
 El avión arcade propio aparece al viajar al aeropuerto con **M → 5**.
 Acércate con **E**; W/S acelera o frena, A/D gira, Espacio/Ctrl cambia altura.
+
+## Controles inspirados en Minicraft
+
+Referencia: [0kzh/minicraft, revisión 9df94aa](https://github.com/0kzh/minicraft/tree/9df94aab420a0b5de580c241ffbf108161b7e5de).
+En el mundo MCPY, **dos toques a W** activan carrera con un cambio gradual de
+campo visual; **1–9** escoge un bloque de la barra y la rueda recorre el
+catálogo completo. El contorno indica la pieza apuntada. La adaptación está
+escrita en GDScript y no usa el código en JavaScript ni las texturas de Mojang.
+
+El perfil local guarda la apariencia voxel y el bloque seleccionado; el bloque
+equipado se comparte entre los dos modos. El estado de vuelo y la edición del
+mundo se mantienen separados de los datos originales de San Andreas.

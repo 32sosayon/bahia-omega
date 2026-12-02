@@ -2,6 +2,8 @@ extends CanvasLayer
 ## A self-contained world in its own viewport. The city is paused, not reloaded.
 
 const Elytra := preload("res://scripts/kit/elytra_flight.gd")
+const Controls := preload("res://scripts/kit/mcpy_controls.gd")
+const Profile := preload("res://scripts/kit/voxel_profile.gd")
 const NBT := preload("res://scripts/mcpy_chunk_io.gd")
 const EXPORT := "user://mcpy_export"
 const IMPORT := "user://mcpy_import"
@@ -26,6 +28,16 @@ var _spawned := false
 var _spawn_cell := Vector2i(7, 7)
 var _note_until := 0
 var _save_t := 0.0
+var _controls := Controls.new()
+var _hotbar: HBoxContainer
+var _slots: Array[PanelContainer] = []
+var _slot_labels: Array[Label] = []
+var _target_outline: MeshInstance3D
+var _target_hit: Dictionary = {}
+var _outline_bounds: Dictionary = {}
+var _pending_edit := 0
+var _wall_blocked := false
+var _jump_until := -1
 
 func setup(owner_city: Node) -> void:
 	city = owner_city
@@ -82,6 +94,7 @@ func _build() -> void:
 	_avatar = CharacterBody3D.new()
 	_avatar.collision_layer = 2
 	_avatar.collision_mask = 1
+	_avatar.floor_snap_length = .22
 	_avatar.position = Vector3(_spawn_cell.x + 0.5, 90, _spawn_cell.y + 0.5)
 	var hull := CollisionShape3D.new()
 	var capsule := CapsuleShape3D.new()
@@ -92,12 +105,13 @@ func _build() -> void:
 	_avatar.add_child(hull)
 	_eye = Camera3D.new()
 	_eye.position.y = 1.53
-	_eye.fov = 75
+	_eye.fov = Controls.BASE_FOV
 	_eye.near = 0.08
 	_eye.far = 120
 	_avatar.add_child(_eye)
 	_view.add_child(_avatar)
 	_eye.current = true
+	_build_target_outline()
 	_population = preload("res://scripts/mcpy_mob_population.gd").new()
 	_population.setup(_world, _avatar)
 	_view.add_child(_population)
@@ -131,6 +145,67 @@ func _build() -> void:
 	_leave.offset_top = 18
 	_leave.offset_bottom = 50
 	_leave.pressed.connect(leave)
+	_build_hotbar()
+
+func _build_hotbar() -> void:
+	var layout := CenterContainer.new()
+	add_child(layout)
+	layout.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	layout.offset_top = -73
+	layout.offset_bottom = -12
+	layout.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hotbar = HBoxContainer.new()
+	_hotbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layout.add_child(_hotbar)
+	for i in Controls.SLOT_COUNT:
+		var card := PanelContainer.new()
+		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.custom_minimum_size = Vector2(54, 51)
+		_hotbar.add_child(card)
+		_slots.append(card)
+		var label := Label.new()
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.add_theme_font_size_override("font_size", 12)
+		_style(label)
+		card.add_child(label)
+		_slot_labels.append(label)
+
+func _redraw_hotbar() -> void:
+	var start := _selection - posmod(_selection, Controls.SLOT_COUNT)
+	for i in _slots.size():
+		var n := start + i
+		var valid := n < _palette.size()
+		var selected := n == _selection
+		var color := Blocks.color(_palette[n]) if valid else Color("#20282a")
+		var fill := StyleBoxFlat.new()
+		fill.bg_color = color.darkened(0.58)
+		fill.border_color = Color("#fff2b1") if selected else Color("#405052")
+		fill.set_border_width_all(3 if selected else 1)
+		_slots[i].add_theme_stylebox_override("panel", fill)
+		var caption := String(Blocks.NAMES[_palette[n]]).get_slice(" ", 0) if valid else "—"
+		_slot_labels[i].text = "%d\n%s" % [i + 1, caption.left(8)]
+		_slots[i].tooltip_text = Blocks.NAMES[_palette[n]] if valid else ""
+
+func _build_target_outline() -> void:
+	var wire := ImmediateMesh.new()
+	var outline_mat := StandardMaterial3D.new()
+	outline_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	outline_mat.albedo_color = Color("#ffefad")
+	outline_mat.disable_fog = true
+	var vertices := [Vector3(0,0,0), Vector3(1,0,0), Vector3(0,1,0), Vector3(1,1,0),
+		Vector3(0,0,1), Vector3(1,0,1), Vector3(0,1,1), Vector3(1,1,1)]
+	const EDGES := [0,1, 0,2, 0,4, 1,3, 1,5, 2,3, 2,6, 3,7, 4,5, 4,6, 5,7, 6,7]
+	wire.surface_begin(Mesh.PRIMITIVE_LINES, outline_mat)
+	for index in EDGES:
+		wire.surface_add_vertex(vertices[index] * 1.016 - Vector3.ONE * .008)
+	wire.surface_end()
+	_target_outline = MeshInstance3D.new()
+	_target_outline.mesh = wire
+	_target_outline.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_target_outline.hide()
+	_view.add_child(_target_outline)
 
 func _style(label: Label) -> void:
 	label.add_theme_color_override("font_color", Color("#fff2dc"))
@@ -145,6 +220,7 @@ func enter() -> void:
 		return
 	if _container == null:
 		_build()
+	_selection = Profile.block_index()
 	inside = true
 	_previous_pause = get_tree().paused
 	_previous_mouse = Input.mouse_mode
@@ -162,6 +238,11 @@ func leave() -> void:
 		return
 	_world.save_edits()
 	_elytra.cancel()
+	_controls.reset()
+	_pending_edit = 0
+	_wall_blocked = false
+	_jump_until = -1
+	_target_outline.hide()
 	_population.set_active(false)
 	inside = false
 	hide()
@@ -180,6 +261,12 @@ func _input(event: InputEvent) -> void:
 		return
 	if not inside:
 		return
+	if event is InputEventKey and event.physical_keycode == KEY_W and not event.echo:
+		if not event.pressed:
+			_controls.release_forward()
+			_wall_blocked = false
+		elif _controls_captured():
+			_controls.press_forward(Time.get_ticks_msec())
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		_avatar.rotate_y(-event.relative.x * 0.0023)
 		_eye.rotation.x = clampf(_eye.rotation.x - event.relative.y * 0.0023, -1.45, 1.45)
@@ -187,28 +274,41 @@ func _input(event: InputEvent) -> void:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			return
 		if event.button_index == MOUSE_BUTTON_LEFT:
-			_edit(false)
+			_pending_edit = -1
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
-			_edit(true)
+			_pending_edit = 1
 		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_cycle(1)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_cycle(-1)
 	elif event is InputEventKey and event.pressed and not event.echo:
+		if event.physical_keycode >= KEY_1 and event.physical_keycode <= KEY_9 and _controls_captured():
+			_selection = Controls.slot_index(_selection, event.physical_keycode - KEY_1 + 1, _palette.size())
+			Profile.set_block_index(_selection)
+			_refresh()
+			get_viewport().set_input_as_handled()
+			return
 		match event.physical_keycode:
 			KEY_ESCAPE:
+				_controls.reset()
+				_pending_edit = 0
+				_jump_until = -1
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED else Input.MOUSE_MODE_CAPTURED
 			KEY_BRACKETLEFT, KEY_PAGEUP:
-				_cycle(-10 if event.shift_pressed else -1)
+				_cycle(-9 if event.shift_pressed else -1)
 			KEY_BRACKETRIGHT, KEY_PAGEDOWN:
-				_cycle(10 if event.shift_pressed else 1)
+				_cycle(9 if event.shift_pressed else 1)
 			KEY_N:
 				_elytra.toggle(_avatar.is_on_floor(), _avatar.velocity.y)
 				_refresh()
 			KEY_SPACE:
-				if event.shift_pressed and _elytra.active:
+				if not _controls_captured():
+					pass
+				elif event.shift_pressed and _elytra.active:
 					_elytra.request_boost()
 					_refresh()
+				elif not _elytra.active:
+					_jump_until = Time.get_ticks_msec() + 110
 			KEY_F7:
 				var k := VoxelWorld.chunk_of(Vector3i(_avatar.position.floor()))
 				_notify("Sector exportado a mcpy_export/" if _world.export_chunk(k, EXPORT) == OK else "El sector aún no se pudo exportar.")
@@ -216,7 +316,11 @@ func _input(event: InputEvent) -> void:
 
 func _cycle(dir: int) -> void:
 	_selection = posmod(_selection + dir, _palette.size())
+	Profile.set_block_index(_selection)
 	_refresh()
+
+func _controls_captured() -> bool:
+	return Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or DisplayServer.get_name() == "headless"
 
 func _physics_process(delta: float) -> void:
 	if not inside:
@@ -234,8 +338,17 @@ func _physics_process(delta: float) -> void:
 		float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)),
 		float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W))
 	).limit_length()
+	var captured := _controls_captured()
+	if not captured:
+		move = Vector2.ZERO
+	var sprint := not _wall_blocked and not _elytra.active and _controls.sprinting(move.y < -0.1, Input.is_physical_key_pressed(KEY_SHIFT))
+	_eye.fov = Controls.eased_fov(_eye.fov, sprint, _elytra.active, delta)
+	_update_target(captured)
+	if _pending_edit != 0:
+		if captured: _edit(_pending_edit > 0)
+		_pending_edit = 0
 	var dir := _avatar.basis * Vector3(move.x, 0, move.y)
-	var speed := 6.7 if Input.is_physical_key_pressed(KEY_SHIFT) else 4.5
+	var speed := 4.5 * (Controls.SPRINT_FACTOR if sprint else 1.0)
 	if _elytra.active:
 		_avatar.velocity = _elytra.step(_avatar.velocity, -_eye.global_basis.z, delta)
 		_avatar.move_and_slide()
@@ -246,13 +359,24 @@ func _physics_process(delta: float) -> void:
 			_elytra.land()
 			_reset_spawn()
 		return
-	_avatar.velocity.x = move_toward(_avatar.velocity.x, dir.x * speed, delta * 25)
-	_avatar.velocity.z = move_toward(_avatar.velocity.z, dir.z * speed, delta * 25)
-	if not _avatar.is_on_floor():
+	var grounded := _avatar.is_on_floor()
+	var accel := 25.0 if grounded else 8.0
+	_avatar.velocity.x = move_toward(_avatar.velocity.x, dir.x * speed, delta * accel)
+	_avatar.velocity.z = move_toward(_avatar.velocity.z, dir.z * speed, delta * accel)
+	if not grounded:
 		_avatar.velocity.y -= 17 * delta
-	elif Input.is_physical_key_pressed(KEY_SPACE):
+	elif captured and _jump_until >= Time.get_ticks_msec():
 		_avatar.velocity.y = 5.8
+		_jump_until = -1
 	_avatar.move_and_slide()
+	var hit_wall := false
+	for i in _avatar.get_slide_collision_count():
+		if absf(_avatar.get_slide_collision(i).get_normal().y) < 0.2:
+			hit_wall = true
+			break
+	_wall_blocked = hit_wall
+	if hit_wall:
+		_controls.release_forward()
 	if _avatar.position.y < -8:
 		_reset_spawn()
 	_save_t += delta
@@ -272,8 +396,10 @@ func _reset_spawn() -> void:
 	_avatar.position = Vector3(_spawn_cell.x + 0.5, 25, _spawn_cell.y + 0.5)
 	_avatar.velocity = Vector3.ZERO
 
-func _edit(place: bool) -> void:
-	if not _spawned:
+func _update_target(captured: bool) -> void:
+	_target_hit = {}
+	_target_outline.hide()
+	if not captured or not _spawned:
 		return
 	var from := _eye.global_position
 	var to := from - _eye.global_basis.z * 6.0
@@ -285,13 +411,44 @@ func _edit(place: bool) -> void:
 		return
 	var point: Vector3 = hit["position"]
 	var normal: Vector3 = hit["normal"]
-	var took: Variant = hit["collider"]
-	var offset := point - normal * 0.03
-	var block := Vector3i(offset.floor())
-	if is_instance_valid(took) and took.has_meta("mcpy_tile"):
-		block = took.get_meta("mcpy_tile")
+	var collider: Variant = hit["collider"]
+	var block := Vector3i((point - normal * 0.03).floor())
+	if is_instance_valid(collider) and collider.has_meta("mcpy_tile"):
+		block = collider.get_meta("mcpy_tile")
+	var id: int = _world.get_block(block)
+	if id == Blocks.AIR:
+		return
+	_target_hit = {"block": block, "normal": normal}
+	if not _outline_bounds.has(id):
+		var bounds := AABB()
+		var first := true
+		for part: Array in Blocks.parts(id):
+			var size: Vector3 = part[0]
+			var transform := Transform3D(Basis(Vector3.UP, float(part[3])), Vector3.ONE * .5 + Vector3(part[1]))
+			var shape := transform * AABB(-size * .5, size)
+			bounds = shape if first else bounds.merge(shape)
+			first = false
+		_outline_bounds[id] = bounds.grow(.015)
+	var outline: AABB = _outline_bounds[id]
+	_target_outline.position = Vector3(block) + outline.position
+	_target_outline.scale = outline.size
+	_target_outline.show()
+
+func _edit(place: bool) -> void:
+	if _target_hit.is_empty():
+		return
+	var block: Vector3i = _target_hit["block"]
+	var normal: Vector3 = _target_hit["normal"]
 	if place:
-		var out := block + Vector3i(normal.round())
+		var axes := normal.abs()
+		var face := Vector3i.ZERO
+		if axes.x >= axes.y and axes.x >= axes.z:
+			face.x = 1 if normal.x > 0 else -1
+		elif axes.y >= axes.z:
+			face.y = 1 if normal.y > 0 else -1
+		else:
+			face.z = 1 if normal.z > 0 else -1
+		var out := block + face
 		if _world.get_block(out) != Blocks.AIR:
 			return
 		var body := AABB(_avatar.position - Vector3(0.31,0,0.31), Vector3(0.62,1.72,0.62))
@@ -305,7 +462,8 @@ func _refresh() -> void:
 	if _info == null:
 		return
 	var name: String = Blocks.NAMES[_palette[_selection]]
-	_info.text = "MUNDO MCPY %s\nBloque %02d/%02d · %s\n[WASD] caminar  [Espacio] saltar  [Rueda / RePág] elegir  [Clic] picar / colocar\n[N] élitras  [Mayús+Espacio] cohete (%d)  [F7] exportar  [F6] volver" % ["· CARGANDO" if not _spawned else ("· PLANEANDO" if _elytra.active else ""), _selection + 1, _palette.size(), name, _elytra.rockets]
+	_info.text = "MUNDO MCPY %s\nBloque %02d/%02d · %s\n[WASD] caminar · [2×W] correr  [Espacio] saltar  [1–9 o rueda] elegir  [Clic izq./der.] picar/colocar\n[N] élitras  [Mayús+Espacio] cohete (%d)  [F7] exportar  [F6] volver" % ["· CARGANDO" if not _spawned else ("· PLANEANDO" if _elytra.active else ""), _selection + 1, _palette.size(), name, _elytra.rockets]
+	_redraw_hotbar()
 
 func _notify(text: String) -> void:
 	_note.text = text

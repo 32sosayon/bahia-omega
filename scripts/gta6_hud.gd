@@ -588,8 +588,8 @@ func _draw_overlays(font: Font, vp: Vector2) -> void:
 			"IA SOCIAL GTA 6: Apunta a un NPC -> [G] Saludar | [H] Provocar | [Y] Reclutar Grove Street",
 			"VEHICULOS: [E/F] Subir/Bajar | [U] Spawnear 15 autos reales | [Shift] Nitro | [Space] Drift | [H] Hidraulica",
 			"MUNDO: [M] Viaje Rapido (9 lugares) | [K] Cambiar Skin (27 peds) | [V] Camara | [F8] Look GTA 6 | [T] Hora",
-			"EXTRAS: [F6] Mundo MCPY | [N] Élitras en el aire | [Mayús + Espacio] Cohete",
-			"VIDEO: [F9] Cambiar HUD | [F10] Video | [F11] Límite de FPS | [M→5] Aeropuerto"
+			"VOXEL: [Ctrl+K] Avatar cúbico | [K] Apariencia | [N] Despegue | [Mayús+Espacio] Cohete",
+			"VIDEO: [F9] HUD | [F10] Video | [F11] FPS | [M→5] Avión | [F6] Mundo MCPY"
 		]
 		for i in lines.size():
 			draw_string(font, hr.position + Vector2(18, 60 + i * 32), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.90, 0.95, 1.0))

@@ -54,3 +54,13 @@ En Linux, el proyecto también detecta automáticamente los archivos del mapa or
 ## Mundo MCPY y vuelo
 
 **F6** cambia entre San Andreas y el mundo MCPY; **F9** incluye HUD voxel en San Andreas. **N** activa élitras al descender y **Mayús+Espacio** usa un cohete. Viaja con **M → 5** al avión original de Bahía Omega. Consulta [los detalles del mundo MCPY](docs/MCPY.md).
+
+## Avatar voxel y vuelo sobre San Andreas
+
+En San Andreas, **Ctrl+K** alterna el personaje cúbico sin cambiar el mapa ni
+reiniciar la partida. **K** recorre seis apariencias originales cuando el avatar
+voxel está activo. **N** permite despegar del suelo en ese modo: usa uno de los
+tres cohetes. Inclina el mouse para dirigir el planeo y usa **Mayús+Espacio**
+para gastar otro cohete; aterrizar los repone. El personaje normal conserva el
+despliegue de élitras al descender. **F9** controla el HUD independientemente
+y **F6** sigue abriendo el mundo de bloques.
