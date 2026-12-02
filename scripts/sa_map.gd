@@ -28,6 +28,10 @@ var cells: Dictionary = {}         # "gx_gz" -> {node: Node3D, center: Vector3, 
 var available: Dictionary = {}
 var chunks: Dictionary = {}
 var placed: Dictionary = {}
+const PLACED_SAVE := "user://bloques_colocados_v1.json"
+const PLACED_LIMIT := 4096
+var _placed_save_timer: Timer
+var _loading_blocks := false
 var glow_mat := ShaderMaterial.new()
 var _last_key: String = ""
 var _chunk_queue: Array = []       # chunks waiting to build cells incrementally
@@ -46,14 +50,36 @@ var _vis_set: Array = []           # last rendered visible ckeys (change detecti
 func _init() -> void:
 	assets = SAAssets.new(DATA_DIR)
 
+var local_coast: Node3D
+
 func _ready() -> void:
-	var meta = JSON.parse_string(FileAccess.get_file_as_string(DATA_DIR.path_join("world_meta.json")))
-	if not (meta is Dictionary):
-		push_warning("SAMap: world_meta.json ausente o corrupto, el mapa no se cargara")
-		meta = {}
-	chunk_size = float(meta.get("chunkSize", 200))
-	for k in meta.get("chunks", []):
-		available[str(k)] = true
+	_placed_save_timer = Timer.new()
+	_placed_save_timer.one_shot = true
+	_placed_save_timer.wait_time = 0.7
+	add_child(_placed_save_timer)
+	_placed_save_timer.timeout.connect(save_edits)
+	_load_placed_blocks()
+	var meta_path := DATA_DIR.path_join("world_meta.json")
+	var meta: Variant = null
+	if FileAccess.file_exists(meta_path):
+		var parser := JSON.new()
+		if parser.parse(FileAccess.get_file_as_string(meta_path)) == OK:
+			meta = parser.data
+	if meta is Dictionary:
+		var raw_size: Variant = meta.get("chunkSize", 200)
+		var ids: Variant = meta.get("chunks", [])
+		if (raw_size is float or raw_size is int) and float(raw_size) > 0 and ids is Array:
+			chunk_size = float(raw_size)
+			for k in ids:
+				available[str(k)] = true
+			if available.has("0_0") and FileAccess.file_exists(DATA_DIR.path_join("world_chunks/c_0_0.json")):
+				return
+	available.clear()
+	is_sa = false
+	local_coast = preload("res://scripts/costa_local.gd").new()
+	add_child(local_coast)
+	total_objects = local_coast.build()
+	print("Bahía Omega: modo Costa Violeta autónomo; sin datos externos de San Andreas.")
 
 func force_reload_around(p: Vector3) -> void:
 	_last_key = ""
@@ -61,6 +87,8 @@ func force_reload_around(p: Vector3) -> void:
 	update_around(p)
 
 func update_around(p: Vector3) -> void:
+	if not is_sa:
+		return
 	var cx: int = int(floor(p.x / chunk_size))
 	var cz: int = int(floor(p.z / chunk_size))
 	var key := "%d_%d" % [cx, cz]
@@ -316,53 +344,83 @@ func loaded_count() -> int:
 	return loaded.size()
 
 func save_edits() -> void:
-	pass
+	var rows: Array = []
+	for tile: Vector3i in placed:
+		rows.append([tile.x, tile.y, tile.z, get_block(tile)])
+	var pending := PLACED_SAVE + ".tmp"
+	var stream := FileAccess.open(pending, FileAccess.WRITE)
+	if stream == null:
+		push_warning("No se pudieron guardar los bloques colocados")
+		return
+	stream.store_string(JSON.stringify({"version": 1, "bloques": rows}))
+	stream.close()
+	var err := DirAccess.rename_absolute(ProjectSettings.globalize_path(pending), ProjectSettings.globalize_path(PLACED_SAVE))
+	if err != OK:
+		push_warning("No se pudo actualizar el guardado de bloques: " + error_string(err))
+
+func _load_placed_blocks() -> void:
+	if OS.get_cmdline_user_args().has("--fresh") or not FileAccess.file_exists(PLACED_SAVE):
+		return
+	var f := FileAccess.open(PLACED_SAVE, FileAccess.READ)
+	if f == null or f.get_length() > 512000:
+		return
+	var parser := JSON.new()
+	if parser.parse(f.get_as_text()) != OK or not (parser.data is Dictionary):
+		return
+	var data: Dictionary = parser.data
+	if data.get("version", 0) != 1 or not (data.get("bloques") is Array):
+		return
+	_loading_blocks = true
+	for r: Variant in data["bloques"]:
+		if placed.size() >= PLACED_LIMIT:
+			break
+		if not (r is Array) or r.size() != 4 or r.any(func(v: Variant) -> bool: return not (v is float or v is int)):
+			continue
+		set_block(Vector3i(int(r[0]), int(r[1]), int(r[2])), int(r[3]))
+	_loading_blocks = false
+
+func _block_edited() -> void:
+	if not _loading_blocks and not OS.get_cmdline_user_args().has("--fresh") and is_instance_valid(_placed_save_timer):
+		_placed_save_timer.start()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and is_instance_valid(_placed_save_timer) and not _placed_save_timer.is_stopped():
+		save_edits()
 
 func zone_name(p: Vector3) -> String:
-	return assets.get_zone_name_at(p)
+	return assets.get_zone_name_at(p) if is_sa else "COSTA VIOLETA"
 
 func get_block(p: Vector3i) -> int:
-	return Blocks.STONE if placed.has(p) else Blocks.AIR
+	return int((placed[p] as Node).get_meta("block_id", Blocks.AIR)) if placed.has(p) else Blocks.AIR
 
 func set_block(p: Vector3i, id: int) -> void:
+	if not Blocks.valid(id) or absi(p.x) > 12000 or absi(p.y) > 12000 or absi(p.z) > 12000:
+		return
 	if id == Blocks.AIR:
 		if placed.has(p):
-			(placed[p] as Node).queue_free()
+			var existing := placed[p] as CollisionObject3D
+			existing.collision_layer = 0
+			existing.queue_free()
 			placed.erase(p)
+			_block_edited()
 		return
-	if placed.has(p):
+	if placed.has(p) or placed.size() >= PLACED_LIMIT:
 		return
-	var b := StaticBody3D.new()
-	b.collision_layer = 1
-	b.collision_mask = 0
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Blocks.COLORS[id]
-	if Blocks.emissive(id):
-		mat.emission_enabled = true
-		mat.emission = Blocks.COLORS[id]
-		mat.emission_energy_multiplier = 2.0
-	bm.material = mat
-	mi.mesh = bm
-	b.add_child(mi)
-	var cs := CollisionShape3D.new()
-	var bs := BoxShape3D.new()
-	bs.size = Vector3.ONE
-	cs.shape = bs
-	b.add_child(cs)
+	var b := Blocks.make_buildable(id)
 	b.set_meta("block_id", id)
+	b.set_meta("block_pos", p)
 	b.add_to_group("placed_block")
 	add_child(b)
 	b.global_position = Vector3(p) + Vector3(0.5, 0.5, 0.5)
 	placed[p] = b
+	_block_edited()
 
 func break_block(p: Vector3i, impulse: Vector3 = Vector3.ZERO, make_debris: bool = true) -> int:
-	if not placed.has(p):
+	var id := get_block(p)
+	if not Blocks.breakable(id):
 		return Blocks.AIR
-	var id: int = int((placed[p] as Node).get_meta("block_id", Blocks.STONE))
 	set_block(p, Blocks.AIR)
-	if make_debris:
+	if make_debris and not Blocks.shape_name(id) in Blocks.NON_SOLID:
 		spawn_debris(Vector3(p) + Vector3(0.5, 0.5, 0.5), id, impulse)
 	return id
 
@@ -375,11 +433,9 @@ func hit_object(collider: Object, dir: Vector3) -> bool:
 	if collider is RigidBody3D and (collider as Node).has_method("on_hit_impulse"):
 		collider.on_hit_impulse(dir * 16.0)
 		return true
-	if collider is StaticBody3D and (collider as Node).is_in_group("placed_block"):
-		for k in placed.keys():
-			if placed[k] == collider:
-				break_block(k, dir)
-				return true
+	if collider is CollisionObject3D and (collider as Node).is_in_group("placed_block"):
+		var p: Vector3i = collider.get_meta("block_pos")
+		return placed.get(p) == collider and break_block(p, dir) != Blocks.AIR
 	return false
 
 func spawn_debris(pos: Vector3, id: int, vel: Vector3, size: float = 0.85) -> RigidBody3D:
@@ -426,13 +482,11 @@ func explode(center_pos: Vector3, radius: float, power: float) -> int:
 		if d < radius:
 			if so.destroy(false, (w.get_center() - center_pos).normalized()):
 				n += 1
-	for b in get_tree().get_nodes_in_group("placed_block"):
-		if (b as Node3D).global_position.distance_to(center_pos) < radius * 1.4:
-			for k in placed.keys():
-				if placed[k] == b:
-					break_block(k, ((b as Node3D).global_position - center_pos).normalized() * power * 0.4)
-					n += 1
-					break
+	for tile: Vector3i in placed.keys():
+		var b := placed[tile] as Node3D
+		if b.global_position.distance_to(center_pos) < radius * 1.4:
+			if break_block(tile, (b.global_position - center_pos).normalized() * power * 0.4) != Blocks.AIR:
+				n += 1
 	_push_bodies(center_pos, radius * 2.5, power)
 	get_tree().call_group("creature", "on_explosion", center_pos, radius * 2.2, power)
 	return n

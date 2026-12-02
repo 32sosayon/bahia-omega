@@ -1,18 +1,16 @@
 extends Node3D
 ## "San Andreas 2026: Leonida Remastered" World Enhancement & Weather Layer.
-## Keeps the iconic GTA San Andreas map while transforming Grove Street & Los Santos
-## with 2026 neon signage, glowing plaza strips, modern streetlamps, interactive physics
-## props (explosive barrels, cones, crates), and dynamic GTA 6 Tropical Rain / Wet Asphalt!
+## Natural street lighting, interactive props, and tropical rain on the original map.
 
-enum Weather { CLEAR, RAIN, NEON_HAZE, HEAT_HAZE }
-const WEATHER_NAMES := ["DESPEJADO LEONIDA", "LLUVIA TROPICAL (ASFALTO MOJADO)", "NEBLINA VICE NEON", "CALIMA LOS SANTOS"]
+enum Weather { CLEAR, RAIN, COASTAL_MIST, HEAT_HAZE }
+const WEATHER_NAMES := ["DESPEJADO LEONIDA", "LLUVIA TROPICAL (ASFALTO MOJADO)", "NEBLINA COSTERA", "CALIMA LOS SANTOS"]
 
 var game: Node3D = null
 var weather: int = Weather.CLEAR
 var _rain_node: CPUParticles3D = null
 var _lightning_t: float = 9.0
 var _built: bool = false
-var _neon_lights: Array[OmniLight3D] = []
+var _street_lights: Array[OmniLight3D] = []
 
 func setup(p_game: Node3D) -> void:
 	game = p_game
@@ -23,42 +21,10 @@ func build_grove_2026(ground_fn: Callable) -> void:
 		return
 	_built = true
 
-	# 1. Iconic 2026 Neon Signs layered onto Grove Street ("el mismo mapa pero diferente")
-	_add_neon_sign(Vector3(-0.8, ground_fn.call(-0.8, -22.0) + 6.4, -22.0), "GROVE ST. 2026", Color(0.18, 1.0, 0.46), 0.0)
-	_add_neon_sign(Vector3(17.5, ground_fn.call(17.5, -14.5) + 4.8, -14.5), "CJ'S CUSTOMS", Color(0.08, 0.92, 1.0), -0.45)
-	_add_neon_sign(Vector3(-19.0, ground_fn.call(-19.0, -14.0) + 4.5, -14.0), "LEONIDA LOUNGE", Color(1.0, 0.24, 0.72), 0.55)
-	_add_neon_sign(Vector3(-25.0, ground_fn.call(-25.0, 4.0) + 5.2, 4.0), "CLUCKIN' BELL 24H", Color(1.0, 0.78, 0.14), 1.55)
-
-	# 2. Modern Grove Street Cul-de-Sac Neon Curb Ring & Glowing Streetlamps
-	var ring_pts := 14
-	var ring_r: float = 11.2
-	for i in ring_pts:
-		var a: float = TAU * float(i) / float(ring_pts)
-		var px: float = cos(a) * ring_r - 1.0
-		var pz: float = sin(a) * ring_r - 3.5
-		var py: float = ground_fn.call(px, pz)
-		if py < -15.0:
-			continue
-		var bollard := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.08; cyl.bottom_radius = 0.10; cyl.height = 0.75; cyl.radial_segments = 8
-		var mat := StandardMaterial3D.new()
-		var col := Color(0.16, 1.0, 0.48) if (i % 2 == 0) else Color(0.08, 0.88, 1.0)
-		mat.albedo_color = col
-		mat.emission_enabled = true
-		mat.emission = col
-		mat.emission_energy_multiplier = 2.0
-		cyl.material = mat
-		bollard.mesh = cyl
-		bollard.visibility_range_end = 62.0
-		bollard.position = Vector3(px, py + 0.36, pz)
-		add_child(bollard)
-
-	# 3. Sleek Modern Streetlamps around Grove Street
 	var lamps := [
-		{"pos": Vector2(-8.0, -11.0), "col": Color(1.0, 0.72, 0.36)},
-		{"pos": Vector2(10.5, -6.5),  "col": Color(0.24, 0.88, 1.0)},
-		{"pos": Vector2(-4.0, 9.0),   "col": Color(1.0, 0.36, 0.78)}
+		{"pos": Vector2(-8.0, -11.0), "col": Color(1.0, 0.85, 0.67)},
+		{"pos": Vector2(10.5, -6.5),  "col": Color(1.0, 0.92, 0.78)},
+		{"pos": Vector2(-4.0, 9.0),   "col": Color(0.94, 0.94, 0.86)}
 	]
 	for lp in lamps:
 		var p2: Vector2 = lp["pos"]
@@ -86,51 +52,6 @@ func build_grove_2026(ground_fn: Callable) -> void:
 			if cry > -15.0:
 				phys.spawn_physics_prop(self, Vector3(cr.x, cry, cr.y), "crate")
 
-func _add_neon_sign(pos: Vector3, text: String, col: Color, yaw_rad: float) -> void:
-	var holder := Node3D.new()
-	holder.position = pos
-	holder.rotation.y = yaw_rad
-	add_child(holder)
-
-	var board := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(maxf(3.2, float(text.length()) * 0.30), 0.92, 0.16)
-	var bmat := StandardMaterial3D.new()
-	bmat.albedo_color = Color(0.05, 0.06, 0.10)
-	bmat.roughness = 0.25
-	bmat.metallic = 0.6
-	bm.material = bmat
-	board.mesh = bm
-	board.visibility_range_end = 95.0
-	holder.add_child(board)
-
-	# Glowing neon frame strip
-	var strip := MeshInstance3D.new()
-	var sbm := BoxMesh.new()
-	sbm.size = Vector3(bm.size.x + 0.12, 0.10, 0.20)
-	var smat := StandardMaterial3D.new()
-	smat.albedo_color = col
-	smat.emission_enabled = true
-	smat.emission = col
-	smat.emission_energy_multiplier = 3.2
-	sbm.material = smat
-	strip.mesh = sbm
-	strip.position.y = -0.46
-	strip.visibility_range_end = 95.0
-	holder.add_child(strip)
-
-	var lbl := Label3D.new()
-	lbl.text = text
-	lbl.font_size = 76
-	lbl.pixel_size = 0.0085
-	lbl.modulate = col
-	lbl.outline_modulate = Color(0.02, 0.02, 0.04)
-	lbl.outline_size = 14
-	lbl.position = Vector3(0, 0.02, 0.11)
-	lbl.shaded = false
-	lbl.double_sided = true
-	holder.add_child(lbl)
-
 func _add_modern_lamp(pos: Vector3, col: Color) -> void:
 	var pole := MeshInstance3D.new()
 	var cyl := CylinderMesh.new()
@@ -151,7 +72,7 @@ func _add_modern_lamp(pos: Vector3, col: Color) -> void:
 	hmat.albedo_color = col
 	hmat.emission_enabled = true
 	hmat.emission = col
-	hmat.emission_energy_multiplier = 3.5
+	hmat.emission_energy_multiplier = 0.6
 	bm.material = hmat
 	head.mesh = bm
 	head.position = pos + Vector3(0, 5.65, 0)
@@ -160,16 +81,16 @@ func _add_modern_lamp(pos: Vector3, col: Color) -> void:
 
 	var ol := OmniLight3D.new()
 	ol.light_color = col
-	ol.light_energy = 2.6
+	ol.light_energy = 1.5
 	ol.omni_range = 22.0
 	ol.shadow_enabled = false
 	ol.position = pos + Vector3(0, 5.2, 0)
 	ol.visible = false
 	add_child(ol)
-	_neon_lights.append(ol)
+	_street_lights.append(ol)
 
 func set_night_lights(on: bool) -> void:
-	for ol in _neon_lights:
+	for ol in _street_lights:
 		if is_instance_valid(ol):
 			ol.visible = on
 
@@ -214,9 +135,9 @@ func set_weather(w: int) -> void:
 			Weather.RAIN:
 				env_ref.fog_density = 0.00115
 				env_ref.fog_light_color = Color(0.32, 0.38, 0.48)
-			Weather.NEON_HAZE:
+			Weather.COASTAL_MIST:
 				env_ref.fog_density = 0.00072
-				env_ref.fog_light_color = Color(0.88, 0.38, 0.72)
+				env_ref.fog_light_color = Color(0.64, 0.69, 0.74)
 			Weather.HEAT_HAZE:
 				env_ref.fog_density = 0.00068
 				env_ref.fog_light_color = Color(0.96, 0.76, 0.46)

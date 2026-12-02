@@ -204,7 +204,7 @@ func _remesh(keys: Array) -> void:
 		_apply_mesh(kk, Mesher.build(chunk_data[kk]))
 
 func set_block(p: Vector3i, id: int) -> void:
-	if p.y < 1 or p.y >= WorldGen.H - 1:
+	if not Blocks.valid(id) or p.y < 1 or p.y >= WorldGen.H - 1:
 		return
 	_remesh(_write(p, id))
 
@@ -422,12 +422,19 @@ func save_edits() -> void:
 func _load_edits() -> void:
 	if OS.get_cmdline_user_args().has("--fresh") or not FileAccess.file_exists(SAVE_PATH):
 		return
-	var parsed = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
+	var parser := JSON.new()
+	if parser.parse(FileAccess.get_file_as_string(SAVE_PATH)) != OK:
+		return
+	var parsed: Variant = parser.data
 	if not (parsed is Dictionary):
 		return
 	for key in parsed:
 		var s := str(key).split(",")
 		if s.size() != 3:
+			continue
+		if not s[0].is_valid_int() or not s[1].is_valid_int() or not s[2].is_valid_int():
+			continue
+		if not (parsed[key] is int or parsed[key] is float) or not Blocks.valid(int(parsed[key])):
 			continue
 		var p := Vector3i(int(s[0]), int(s[1]), int(s[2]))
 		var k := chunk_of(p)

@@ -93,7 +93,7 @@ func is_rival_of(other_kind: int) -> bool:
 
 func _ready() -> void:
 	collision_layer = 16
-	collision_mask = 1
+	collision_mask = 1 | 4
 	floor_snap_length = 0.45
 	floor_max_angle = deg_to_rad(52)
 	add_to_group("creature")
@@ -161,15 +161,15 @@ func _ready() -> void:
 				var hand_att := BoneAttachment3D.new()
 				hand_att.bone_name = "b_6"
 				skel.add_child(hand_att)
-				# Glowing 3D smartphone for GTA 6 witness/filming/calling states
+				# Small, softly lit display for witness/filming/calling states
 				phone_node = MeshInstance3D.new()
 				var pbm := BoxMesh.new()
 				pbm.size = Vector3(0.08, 0.15, 0.02)
 				var pmat := StandardMaterial3D.new()
-				pmat.albedo_color = Color(0.55, 0.88, 1.0)
+				pmat.albedo_color = Color(0.23, 0.26, 0.29)
 				pmat.emission_enabled = true
-				pmat.emission = Color(0.45, 0.82, 1.0)
-				pmat.emission_energy_multiplier = 2.2
+				pmat.emission = Color(0.31, 0.36, 0.42)
+				pmat.emission_energy_multiplier = 0.30
 				pbm.material = pmat
 				phone_node.mesh = pbm
 				phone_node.position = Vector3(0.02, -0.22, -0.05)
@@ -241,23 +241,71 @@ func attach_brain() -> void:
 	add_child(brain)
 	set_physics_process(false)
 
-func shoot_target(tgt: Node3D) -> void:
-	if _dead or tgt == null or not is_instance_valid(tgt):
-		return
+func _combat_target(tgt: Node3D) -> Node3D:
+	if tgt is Player and is_instance_valid((tgt as Player).car):
+		return (tgt as Player).car
+	return tgt
+
+func _combat_ray(from: Vector3, to: Vector3) -> Dictionary:
+	var q := PhysicsRayQueryParameters3D.create(from, to, 1 | 4 | 8 | 16, [get_rid()])
+	q.hit_from_inside = true
+	return get_world_3d().direct_space_state.intersect_ray(q)
+
+func strike_target(tgt: Node3D, reach: float) -> bool:
+	if _dead or not is_instance_valid(tgt):
+		return false
+	var body := _combat_target(tgt)
+	var offset := body.global_position - global_position
+	if absf(offset.y) > 1.1 or Vector2(offset.x, offset.z).length() > reach:
+		return false
+	var from := global_position + Vector3.UP * 0.95
+	var to := body.global_position + Vector3.UP * 0.95
+	var hit := _combat_ray(from, to)
+	if not hit.is_empty() and hit["collider"] != body:
+		return false
+	var dir := offset.normalized()
+	if body is Player:
+		(body as Player).damage(9.0, dir)
+	elif body is Mob and body != self:
+		(body as Mob).damage(10.0, dir * 2.0, self)
+	elif body is Car:
+		(body as Car).damage(5.0)
+	else:
+		return false
+	return true
+
+func shoot_target(tgt: Node3D) -> bool:
+	if _dead or not is_instance_valid(tgt):
+		return false
+	var body := _combat_target(tgt)
+	var from := global_position + Vector3(0, 1.33, 0)
+	var center := body.global_position + Vector3.UP * (0.45 if body is Car else 1.10)
+	var offset := center - from
+	if offset.length_squared() < 0.04:
+		return false
+	var direct := _combat_ray(from, center)
+	if not direct.is_empty() and direct["collider"] != body:
+		return false
 	if animator != null:
 		animator.trigger_recoil()
-	var from := global_position + Vector3(0, 1.42, 0)
-	var to := tgt.global_position + Vector3(0, 1.0, 0) + Vector3(randf_range(-0.85, 0.85), randf_range(-0.45, 0.45), randf_range(-0.85, 0.85))
-	var q := PhysicsRayQueryParameters3D.create(from, from + (to - from).normalized() * 44.0, 1 | 4 | 16, [get_rid()])
-	var hit := get_world_3d().direct_space_state.intersect_ray(q)
-	var end := to
+	# Most shots should connect at close range, but there is still room to
+	# evade as distance increases. Spread is perpendicular to the aim line.
+	var direction := offset.normalized()
+	var right := direction.cross(Vector3.UP).normalized()
+	var spread: float = clampf(offset.length() * 0.014, 0.07, 0.44)
+	var to := center + right * randf_range(-spread, spread) + Vector3.UP * randf_range(-spread, spread) * 0.52
+	var shot := (to - from).normalized()
+	var hit := _combat_ray(from, from + shot * 44.0)
+	var end := from + shot * 44.0
 	if not hit.is_empty():
 		end = hit["position"]
 		var c = hit["collider"]
 		if c is Mob and c != self:
-			(c as Mob).damage(15.0, (to - from).normalized() * 3.0)
+			(c as Mob).damage(15.0, shot * 3.0, self)
 		elif c is Player:
-			(c as Player).damage(7.0, (to - from).normalized())
+			(c as Player).damage(7.0, shot)
+		elif c is Car:
+			(c as Car).damage(8.0)
 	if game != null:
 		game.tracer(from, end, Color(1.0, 0.82, 0.32))
 		if game.has_method("play_sfx"):
@@ -265,6 +313,7 @@ func shoot_target(tgt: Node3D) -> void:
 			if pl != null and pl.global_position.distance_to(global_position) < 48.0:
 				game.play_sfx("smg" if weapon_name == "micro_uzi" else "pistol", -12.0, randf_range(0.90, 1.12))
 		game.broadcast_crime(global_position, 1, self)
+	return true
 
 func panic(from: Vector3, dur: float = 6.5) -> void:
 	if kind == Kind.COP or _dead:
@@ -285,7 +334,7 @@ func on_explosion(center: Vector3, radius: float, power: float) -> void:
 func hit_by_vehicle(vel: Vector3, _car: Node) -> void:
 	damage(vel.length() * 9.5, vel * 1.15 + Vector3(0, vel.length() * 0.35, 0))
 
-func damage(amount: float, impulse: Vector3 = Vector3.ZERO) -> void:
+func damage(amount: float, impulse: Vector3 = Vector3.ZERO, source: Node3D = null) -> void:
 	if _dead:
 		return
 	health -= amount
@@ -307,7 +356,7 @@ func damage(amount: float, impulse: Vector3 = Vector3.ZERO) -> void:
 		if brain.state == MobBrain.S.PHONE:
 			brain.state = MobBrain.S.FLEE
 			brain.t = 7.0
-	var attacker: Node3D = game.player if (game != null and game.player_hostile_recent()) else null
+	var attacker: Node3D = source if is_instance_valid(source) else (game.player if game != null and game.has_method("player_hostile_recent") and game.player_hostile_recent() else null)
 	if mind != null and health > 0.0:
 		mind.hurt_by(attacker)
 		mind.say(mind.line("hit" if not is_gang() and kind != Kind.COP else "angry"), 2.5)
