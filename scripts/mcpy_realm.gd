@@ -1,6 +1,8 @@
 extends CanvasLayer
 ## A self-contained world in its own viewport. The city is paused, not reloaded.
 
+const CityBuggy := preload("res://scripts/kit/mcpy_city_buggy.gd")
+const CityAvatar := preload("res://scripts/kit/mcpy_city_avatar.gd")
 const Elytra := preload("res://scripts/kit/elytra_flight.gd")
 const Controls := preload("res://scripts/kit/mcpy_controls.gd")
 const Inventory := preload("res://scripts/kit/voxel_inventory.gd")
@@ -20,6 +22,15 @@ var _population: Node
 var _elytra := Elytra.new()
 var _avatar: CharacterBody3D
 var _eye: Camera3D
+var _city_avatar: Node3D
+var _third_person := true
+var _buggy: CharacterBody3D
+var _buggy_parked := false
+var _park_retry := 0.0
+var _interact_pending := false
+var _safe_feet := Vector3.ZERO
+const EYE_HEIGHT := 1.53
+const CAMERA_ARM := Vector3(0.62, 0.24, 3.85)
 var _info: Label
 var _note: Label
 var _leave: Button
@@ -108,13 +119,22 @@ func _build() -> void:
 	hull.position.y = 0.85
 	_avatar.add_child(hull)
 	_eye = Camera3D.new()
-	_eye.position.y = 1.53
+	_eye.position.y = EYE_HEIGHT
 	_eye.fov = Controls.BASE_FOV
 	_eye.near = 0.08
 	_eye.far = 120
 	_avatar.add_child(_eye)
 	_view.add_child(_avatar)
 	_eye.current = true
+	_city_avatar = CityAvatar.new()
+	_avatar.add_child(_city_avatar)
+	_city_avatar.setup(city.player.assets if city.get("player") != null else null)
+	_city_avatar.visible = _third_person
+	_buggy = CityBuggy.new()
+	_buggy.position = Vector3(0, -80, 0)
+	_view.add_child(_buggy)
+	_buggy.hide()
+	_buggy.set_physics_process(false)
 	_build_target_outline()
 	_population = preload("res://scripts/mcpy_mob_population.gd").new()
 	_population.setup(_world, _avatar)
@@ -138,7 +158,12 @@ func _build() -> void:
 	add_child(aim)
 	aim.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	aim.text = "+"
-	aim.position -= Vector2(6, 14)
+	aim.offset_left = -16
+	aim.offset_top = -16
+	aim.offset_right = 16
+	aim.offset_bottom = 16
+	aim.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	aim.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	aim.add_theme_font_size_override("font_size", 22)
 	_style(aim)
 	aim.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -243,6 +268,9 @@ func leave() -> void:
 	if not inside:
 		return
 	_world.save_edits()
+	if _is_driving():
+		_buggy.abort_drive(_safe_feet)
+	_interact_pending = false
 	_elytra.cancel()
 	_controls.reset()
 	_pending_edit = 0
@@ -318,14 +346,17 @@ func _input(event: InputEvent) -> void:
 				else:
 					_note.hide()
 			KEY_E:
-				var hint: String = _population.friendly_near()
-				if not hint.is_empty():
-					_notify(hint)
+				_interact_pending = _controls_captured()
+			KEY_V:
+				_third_person = not _third_person
+				_refresh()
 			KEY_N:
+				if _is_driving():
+					return
 				_elytra.toggle(_avatar.is_on_floor(), _avatar.velocity.y)
 				_refresh()
 			KEY_SPACE:
-				if not _controls_captured():
+				if not _controls_captured() or _is_driving():
 					pass
 				elif event.shift_pressed and _elytra.active:
 					_elytra.request_boost()
@@ -365,15 +396,41 @@ func _physics_process(delta: float) -> void:
 	var captured := _controls_captured()
 	if not captured:
 		move = Vector2.ZERO
+	_park_retry -= delta
+	if not _buggy_parked and _park_retry <= 0.0:
+		_park_retry = 0.85
+		if _buggy.park_near(_avatar):
+			_buggy_parked = true
+			_buggy.show()
+			_buggy.set_physics_process(true)
+	if _interact_pending:
+		_interact_pending = false
+		_interact()
+	if not _craft_help and _note.visible and Time.get_ticks_msec() > _note_until:
+		_note.hide()
+	if _is_driving():
+		_buggy.drive_axes(-move.y, move.x, captured and Input.is_physical_key_pressed(KEY_SPACE))
+		_pending_edit = 0
+		_target_hit = {}
+		_target_outline.hide()
+		_eye.fov = Controls.eased_fov(_eye.fov, false, false, delta)
+		_follow_camera()
+		_animate_city_avatar(delta, false)
+		if _avatar.position.y < -8.0:
+			_buggy.abort_drive(_safe_feet)
+			_buggy.hide()
+			_buggy.set_physics_process(false)
+			_buggy_parked = false
+			_reset_spawn()
+		return
 	var sprint := not _wall_blocked and not _elytra.active and _controls.sprinting(move.y < -0.1, Input.is_physical_key_pressed(KEY_SHIFT))
 	_eye.fov = Controls.eased_fov(_eye.fov, sprint, _elytra.active, delta)
+	_follow_camera()
 	_update_target(captured)
 	if _pending_edit != 0:
 		if captured and (_pending_edit > 0 or not _attack_creature()):
 			_edit(_pending_edit > 0)
 		_pending_edit = 0
-	if not _craft_help and _note.visible and Time.get_ticks_msec() > _note_until:
-		_note.hide()
 	var dir := _avatar.basis * Vector3(move.x, 0, move.y)
 	var speed := 4.5 * (Controls.SPRINT_FACTOR if sprint else 1.0)
 	if _elytra.active:
@@ -385,6 +442,7 @@ func _physics_process(delta: float) -> void:
 		if _avatar.position.y < -8:
 			_elytra.land()
 			_reset_spawn()
+		_animate_city_avatar(delta, false)
 		return
 	var grounded := _avatar.is_on_floor()
 	var accel := 25.0 if grounded else 8.0
@@ -401,6 +459,7 @@ func _physics_process(delta: float) -> void:
 		if absf(_avatar.get_slide_collision(i).get_normal().y) < 0.2:
 			hit_wall = true
 			break
+	_animate_city_avatar(delta, sprint)
 	_wall_blocked = hit_wall
 	if hit_wall:
 		_controls.release_forward()
@@ -421,17 +480,97 @@ func _reset_spawn() -> void:
 	_avatar.position = Vector3(_spawn_cell.x + 0.5, 25, _spawn_cell.y + 0.5)
 	_avatar.velocity = Vector3.ZERO
 
+func _is_driving() -> bool:
+	return _buggy_parked and _buggy.is_driven_by(_avatar)
+
+func _interact() -> void:
+	if _buggy_parked and (_is_driving() or _avatar.global_position.distance_to(_buggy.global_position) <= CityBuggy.BOARD_DISTANCE):
+		var was_driving := _is_driving()
+		if not was_driving and (_elytra.active or not _avatar.is_on_floor()):
+			_notify("Aterriza antes de subir al buggy.")
+			return
+		var prev := _avatar.global_position
+		if _buggy.toggle_driver(_avatar):
+			if not was_driving:
+				_safe_feet = prev
+			_controls.reset()
+			_pending_edit = 0
+			_jump_until = -1
+			_notify("Buggy: [WASD] conducir · [Espacio] frenar · [E] bajar" if not was_driving else "Bajaste del buggy.")
+			_refresh()
+		else:
+			_notify("Frena y deja espacio al lado para bajar." if was_driving else "Acércate al buggy por un lado despejado.")
+	else:
+		var hint: String = _population.friendly_near()
+		if not hint.is_empty():
+			_notify(hint)
+
+func _animate_city_avatar(delta: float, sprint: bool) -> void:
+	_city_avatar.animate(delta, _avatar.basis.inverse() * _avatar.get_real_velocity(),
+		_avatar.is_on_floor(), sprint, _elytra.active, _eye.rotation.x, _is_driving(), _buggy.rotation.y - _avatar.rotation.y)
+
+func _avatar_eye() -> Vector3:
+	return _avatar.global_position + Vector3.UP * (1.15 if _is_driving() else EYE_HEIGHT)
+
+func _follow_camera() -> void:
+	var anchor := _avatar_eye()
+	var offset := _eye.global_basis * CAMERA_ARM if _third_person else Vector3.ZERO
+	var safe_length := offset.length()
+	if safe_length > 0.01:
+		# Center and edge probes keep the near plane clear when close to voxel walls.
+		var state := _avatar.get_world_3d().direct_space_state
+		var excluded: Array[RID] = [_avatar.get_rid()]
+		if _is_driving():
+			excluded.append(_buggy.get_rid())
+		for edge in [Vector3.ZERO, _eye.global_basis.x * 0.14, -_eye.global_basis.x * 0.14, _eye.global_basis.y * 0.14, -_eye.global_basis.y * 0.14]:
+			var ray_origin: Vector3 = anchor + edge
+			var rq := PhysicsRayQueryParameters3D.create(ray_origin, ray_origin + offset, 1, excluded)
+			var hit := state.intersect_ray(rq)
+			if not hit.is_empty():
+				safe_length = minf(safe_length, maxf(0.0, ray_origin.distance_to(hit["position"]) - 0.20))
+	_eye.global_position = anchor + offset.normalized() * safe_length
+	_city_avatar.visible = _third_person and safe_length > 1.05
+
+func _aim_hit(reach: float, mask: int, include_areas := false) -> Dictionary:
+	var origin := _avatar_eye()
+	var from := _eye.global_position
+	var dir := -_eye.global_basis.z.normalized()
+	var toward := origin - from
+	# Ray from the exact reticle; intersect the reach sphere centered on the actor,
+	# so stepping the camera back cannot change how far the actor can interact.
+	var projected := toward.dot(dir)
+	var disc := reach * reach - (toward.length_squared() - projected * projected)
+	if disc < 0.0:
+		return {}
+	var to := from + dir * (projected + sqrt(disc))
+	var ignore: Array[RID] = [_avatar.get_rid()]
+	var state := _avatar.get_world_3d().direct_space_state
+	var rq := PhysicsRayQueryParameters3D.create(from, to, mask, ignore)
+	rq.collide_with_areas = include_areas
+	var hit := state.intersect_ray(rq)
+	if hit.is_empty():
+		return {}
+	var point: Vector3 = hit["position"]
+	if point.distance_squared_to(origin) > reach * reach + 0.0001:
+		return {}
+	# A shoulder view is not permission to reach through a closer wall.
+	var verify := PhysicsRayQueryParameters3D.create(origin, point + (point - origin).normalized() * 0.02, 1, ignore)
+	var obstruction := state.intersect_ray(verify)
+	if not obstruction.is_empty() and Vector3(obstruction["position"]).distance_to(point) > 0.06:
+		# A block's near face can differ between the two ray angles; use object and
+		# tile coordinates together because a whole chunk can share one body.
+		var normal: Vector3 = hit["normal"]
+		var wall_normal: Vector3 = obstruction["normal"]
+		if obstruction["collider"] != hit["collider"] or (Vector3(obstruction["position"]) - wall_normal * 0.03).floor() != (point - normal * 0.03).floor():
+			return {}
+	return hit
+
 func _update_target(captured: bool) -> void:
 	_target_hit = {}
 	_target_outline.hide()
 	if not captured or not _spawned:
 		return
-	var from := _eye.global_position
-	var to := from - _eye.global_basis.z * 6.0
-	var rq := PhysicsRayQueryParameters3D.create(from, to, 1 | Blocks.PICK_LAYER)
-	rq.collide_with_areas = true
-	rq.exclude = [_avatar.get_rid()]
-	var hit := _avatar.get_world_3d().direct_space_state.intersect_ray(rq)
+	var hit := _aim_hit(6.0, 1 | Blocks.PICK_LAYER, true)
 	if hit.is_empty():
 		return
 	var point: Vector3 = hit["position"]
@@ -460,10 +599,7 @@ func _update_target(captured: bool) -> void:
 	_target_outline.show()
 
 func _attack_creature() -> bool:
-	var from := _eye.global_position
-	var to := from - _eye.global_basis.z * 3.4
-	var query := PhysicsRayQueryParameters3D.create(from, to, 1 | 32, [_avatar.get_rid()])
-	var hit := _avatar.get_world_3d().direct_space_state.intersect_ray(query)
+	var hit := _aim_hit(3.4, 1 | 32)
 	var target: Node = hit.get("collider") as Node
 	if target == null or not target.is_in_group("mcpy_hostile"):
 		return false
@@ -530,6 +666,8 @@ func _on_creature_damage(amount: float, attacker_position: Vector3, label: Strin
 	_realm_hp = maxf(0.0, _realm_hp - amount)
 	if _realm_hp == 0.0:
 		_elytra.cancel()
+		if _is_driving():
+			_buggy.abort_drive(_safe_feet)
 		_reset_spawn()
 		_realm_hp = 100.0
 		_hurt_cooldown = 2.0
@@ -545,7 +683,7 @@ func _refresh() -> void:
 	if _info == null:
 		return
 	var id: int = _palette[_selection]
-	_info.text = "MUNDO MCPY %s  |  Salud %d/100\nBloque %02d/%02d · %s ×%d\n[WASD] caminar · [2×W] correr · [1–9 / rueda] elegir · [Clic izq./der.] picar/colocar\n[I] recetas · [E] criatura cercana · [N] élitras · [Mayús+Espacio] cohete (%d) · [F6] volver" % ["· CARGANDO" if not _spawned else ("· PLANEANDO" if _elytra.active else ""), _realm_hp, _selection + 1, _palette.size(), Blocks.NAMES[id], Inventory.count(id), _elytra.rockets]
+	_info.text = "MUNDO MCPY %s  |  Salud %d/100\nBloque %02d/%02d · %s ×%d\n[WASD] caminar · [2×W] correr · [1–9 / rueda] elegir · [Clic izq./der.] picar/colocar\n[V] %s · [I] recetas · [E] buggy / criatura · [N] élitras · [Mayús+Espacio] cohete (%d) · [F6] volver" % ["· CARGANDO" if not _spawned else ("· PLANEANDO" if _elytra.active else ""), _realm_hp, _selection + 1, _palette.size(), Blocks.NAMES[id], Inventory.count(id), "3ª persona" if _third_person else "1ª persona", _elytra.rockets]
 	_redraw_hotbar()
 
 func _notify(text: String) -> void:

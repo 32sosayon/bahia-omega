@@ -14,6 +14,7 @@ const SARemasterScript := preload("res://scripts/sa_remaster.gd")
 const LifeScript := preload("res://scripts/life_systems.gd")
 const BAHIAAircraftScript := preload("res://scripts/kit/bahia_aircraft.gd")
 const MCPYRealmScript := preload("res://scripts/mcpy_realm.gd")
+const CityYardScript := preload("res://scripts/kit/city_voxel_yard.gd")
 const CityExtrasScript := preload("res://scripts/city_extras.gd")
 
 const DAY_LENGTH := 420.0
@@ -120,6 +121,7 @@ var event_blip_ttl: float = 0.0
 
 var aircraft: Node3D
 var mcpy_realm: CanvasLayer
+var city_yard: Node3D
 var city_extras: Node3D
 var show_map_menu: bool = false
 var show_help_menu: bool = false
@@ -229,6 +231,8 @@ func _ready() -> void:
 	add_child(interiors_node)
 	interiors_node.setup(self, life)
 	life.interiors = interiors_node
+	city_yard = CityYardScript.new()
+	add_child(city_yard)
 	city_extras = CityExtrasScript.new()
 	add_child(city_extras)
 	city_extras.setup(self)
@@ -545,6 +549,7 @@ func _process(delta: float) -> void:
 				remaster.build_grove_2026(Callable(self, "_ground_at"))
 				remaster.set_night_lights(is_night_or_dusk())
 			_spawn_initial_grove()
+			city_yard.build(self)
 
 	if _started and (aircraft == null or not aircraft.is_piloting()):
 		_street_event(delta)

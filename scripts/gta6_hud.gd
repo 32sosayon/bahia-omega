@@ -549,6 +549,24 @@ func _draw_pixel_heart(at: Vector2, fill: float, unit: float) -> void:
 			draw_rect(Rect2(at + Vector2(float(x), float(y)) * unit, Vector2.ONE * unit), col)
 
 func _draw_overlays(font: Font, vp: Vector2) -> void:
+	var p: Player = game.player
+	if p.is_voxel_avatar() and p.slot == 8 and p.car == null and not p.dead:
+		var inventory := preload("res://scripts/kit/voxel_inventory.gd")
+		var block_id: int = p._block_palette[p._block_selection]
+		var at := Vector2(14, 112)
+		var panel := Rect2(at, Vector2(325, 52))
+		var ink := Color("#f8efd0")
+		draw_rect(panel, Color(0.055,0.09,0.09,0.9))
+		draw_rect(panel, Color(0.45,0.57,0.39), false, 1.0)
+		draw_string(font, at + Vector2(10,20), "%s  ×%d · Inventario compartido" % [Blocks.NAMES[block_id], inventory.count(block_id)], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, ink)
+		var line: String = p._mining_status if not p._mining_status.is_empty() else "Clic izq. minar / der. colocar  ·  [I] recetas"
+		draw_string(font, at + Vector2(10,41), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, ink)
+		if p._recipe_until > Time.get_ticks_msec():
+			var lines := inventory.instructions().split("\n")
+			var recipe_card := Rect2(at + Vector2(0,58), Vector2(430, 20 + 23 * lines.size()))
+			draw_rect(recipe_card, Color(0.055,0.09,0.09,0.92))
+			for i in lines.size():
+				draw_string(font, recipe_card.position + Vector2(10,22 + 23 * i), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, ink)
 	var tr_x: float = vp.x - 252.0
 	# 8. Toast Notification Banner (cleanly centered inside safe gap, zero overlap)
 	if toast_timer > 0.0 and toast_text != "":

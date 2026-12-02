@@ -68,3 +68,7 @@ y **F6** sigue abriendo el mundo de bloques.
 ### Supervivencia voxel (Linux)
 
 Consulta [controles, recetas, criaturas y pruebas](docs/SURVIVAL.md).
+
+### Cruce jugable entre San Andreas y MCPY
+
+Consulta [minería en Grove Street, el portal y el buggy](docs/CROSSOVER.md).

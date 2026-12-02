@@ -41,6 +41,11 @@ var weapon_attach: BoneAttachment3D
 var weapon_mesh_node: MeshInstance3D
 var muzzle_light: OmniLight3D
 var outline: MeshInstance3D
+var _mine_at: Variant = null
+var _mine_blows := 0
+var _mining_status := ""
+var _recipe_until := 0
+var _pending_voxel_place := false
 
 var skins: Array[String] = []
 var skin_idx: int = 0
@@ -363,7 +368,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		elif ev.button_index == MOUSE_BUTTON_RIGHT and car == null and slot == 8:
-			_place()
+			_pending_voxel_place = true
 		elif ev.button_index == MOUSE_BUTTON_WHEEL_UP:
 			slot = posmod(slot - 1, WEAPON_DEFS.size())
 			_refresh_weapon_mesh()
@@ -374,13 +379,14 @@ func _unhandled_input(ev: InputEvent) -> void:
 		var k: int = ev.physical_keycode
 		if slot == 8 and _voxel_mode and car == null:
 			if k == KEY_I:
-				game.toast(SurvivalInventory.instructions())
+				_recipe_until = 0 if _recipe_until > Time.get_ticks_msec() else Time.get_ticks_msec() + 12000
 				get_viewport().set_input_as_handled()
 				return
 			if ev.shift_pressed and k >= KEY_1 and k <= KEY_5:
 				var result := SurvivalInventory.craft(k - KEY_1)
 				if result != Blocks.AIR:
 					_choose_block(_block_palette.find(result), false)
+					VoxelProfile.set_block_index(_block_selection)
 					game.toast("Fabricaste %s ×%d." % [Blocks.NAMES[result], SurvivalInventory.count(result)])
 				else:
 					game.toast("Te faltan materiales o espacio. Pulsa I para ver las recetas.")
@@ -414,6 +420,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_ESCAPE:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 			KEY_E, KEY_F:
+				if k == KEY_E and game != null and game.city_yard != null and game.city_yard.try_portal(game):
+					get_viewport().set_input_as_handled()
+					return
 				toggle_car()
 			KEY_V:
 				cam_mode = (cam_mode + 1) % 3
@@ -430,8 +439,12 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_K:
 				if ev.ctrl_pressed:
 					set_voxel_avatar(not _voxel_mode)
+					if _voxel_mode:
+						slot = 8
+						_choose_block(VoxelProfile.block_index(), false)
+					_refresh_weapon_mesh()
 					if game != null:
-						game.toast("Avatar voxel · N para despegar" if _voxel_mode else "Avatar de San Andreas")
+						game.toast("Busca el Patio de Materiales · Clic izq.: minar · I: recetas" if _voxel_mode else "Avatar de San Andreas")
 				elif _voxel_mode and is_instance_valid(_voxel_actor):
 					_voxel_skin = posmod(_voxel_skin + 1, VoxelProfile.SKINS)
 					VoxelProfile.set_skin(_voxel_skin)
@@ -621,7 +634,12 @@ func _physics_process(delta: float) -> void:
 		var can_aim: bool = (not bool(w.get("melee", false))) and (not bool(w.get("block", false)))
 		aiming = not elytra.active and can_aim and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 		_walk(delta)
+		if _pending_voxel_place:
+			_pending_voxel_place = false
+			_place()
 		cd -= delta
+		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or slot != 8:
+			_reset_mining()
 		if not elytra.active and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and cd <= 0.0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			_use()
 	_update_camera(delta)
@@ -815,14 +833,41 @@ func _target_block(place: bool) -> Variant:
 		if a.y >= a.z:
 			return cell + Vector3i(0, 1 if n.y >= 0 else -1, 0)
 		return cell + Vector3i(0, 0, 1 if n.z >= 0 else -1)
-	var q := p + n * (0.5 if place else -0.5)
-	return Vector3i(floori(q.x), floori(q.y), floori(q.z))
+	var q := p + n * (0.05 if place else -0.05)
+	return Vector3i(floori(q.x), roundi(p.y) if place and n.y > 0.7 else floori(q.y), floori(q.z))
 
 func _update_outline() -> void:
 	var b = _target_block(false) if car == null and slot == 8 else null
-	outline.visible = b != null
-	if b != null:
+	outline.visible = b != null and (world.get_block(b) != Blocks.AIR or (_voxel_mode and game != null and game.city_yard != null and game.city_yard.id_at(b) != Blocks.AIR))
+	if outline.visible:
 		outline.global_position = Vector3(b) + Vector3(0.5, 0.5, 0.5)
+
+func _reset_mining() -> void:
+	_mine_at = null
+	_mine_blows = 0
+	_mining_status = ""
+
+func _mine_city_yard(cell: Vector3i) -> bool:
+	if not _voxel_mode or game == null or game.city_yard == null:
+		return false
+	var id: int = game.city_yard.id_at(cell)
+	if id == Blocks.AIR:
+		_reset_mining()
+		return false
+	if _mine_at != cell:
+		_mine_blows = 0
+		_mine_at = cell
+	_mine_blows += 1
+	var need: int = game.city_yard.blows_at(cell)
+	if _mine_blows < need:
+		_mining_status = "%s · picando %d/%d" % [Blocks.NAMES[id], _mine_blows, need]
+		return true
+	_reset_mining()
+	if game.city_yard.harvest(cell) != Blocks.AIR:
+		game.toast("Recogiste %s ×%d." % [Blocks.NAMES[id], SurvivalInventory.count(id)])
+	else:
+		game.toast("No pude guardar ese material o no queda espacio.")
+	return true
 
 func _use() -> void:
 	var fwd := -cam.global_transform.basis.z
@@ -843,7 +888,9 @@ func _use() -> void:
 	if bool(w.get("block", false)):
 		# Use the same reach and pick rules as the construction outline.
 		var cell = _target_block(false)
-		if cell != null:
+		if cell == null:
+			_reset_mining()
+		elif not _mine_city_yard(cell):
 			var old: int = world.get_block(cell)
 			if Blocks.breakable(old) and (not _voxel_mode or SurvivalInventory.add(old)):
 				if world.break_block(cell, fwd * 3.0) != Blocks.AIR:
@@ -904,7 +951,9 @@ func _place() -> void:
 	if bp == me or bp == me + Vector3i(0, 1, 0):
 		return
 	var id: int = _block_palette[_block_selection]
-	if world.get_block(bp) != Blocks.AIR:
+	if world.get_block(bp) != Blocks.AIR or (game != null and game.city_yard != null and game.city_yard.id_at(bp) != Blocks.AIR):
+		return
+	if _voxel_mode and not _clear_build_space(bp):
 		return
 	if _voxel_mode and not SurvivalInventory.spend(id):
 		game.toast("No te queda %s. Pulsa I para ver las recetas." % Blocks.NAMES[id])
@@ -915,6 +964,15 @@ func _place() -> void:
 			SurvivalInventory.add(id)
 		else:
 			game.toast("%s ×%d" % [Blocks.NAMES[id], SurvivalInventory.count(id)])
+
+func _clear_build_space(at: Vector3i) -> bool:
+	var box := BoxShape3D.new()
+	box.size = Vector3.ONE * 0.88
+	var params := PhysicsShapeQueryParameters3D.new()
+	params.shape = box
+	params.transform.origin = Vector3(at) + Vector3.ONE * 0.5
+	params.collision_mask = 1 | 2 | 4 | 8 | 16
+	return get_world_3d().direct_space_state.intersect_shape(params, 1).is_empty()
 
 func _shoot_ray(dir: Vector3, dist: float, dmg: float) -> void:
 	var from := global_position + Vector3(0, 1.38, 0)
