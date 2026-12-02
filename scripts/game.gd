@@ -15,6 +15,7 @@ const LifeScript := preload("res://scripts/life_systems.gd")
 
 const DAY_LENGTH := 420.0
 const SPAWN := Vector3(0.0, 2.5, 2.0)      # Grove Street (cul-de-sac origin)
+var _spawn_point := SPAWN
 var MAX_TRAFFIC: int = 4
 var MAX_CIVIL: int = 5
 var MAX_GROVE: int = 2
@@ -155,6 +156,8 @@ func _ready() -> void:
 
 	world = SAMap.new()
 	add_child(world)
+	if world.local_coast != null:
+		_spawn_point = world.local_coast.spawn
 	var clouds = preload("res://scripts/craft_clouds.gd").new()   # nubes de cubos estilo Craft (fogleman/craft, MIT)
 	clouds.game = self
 	add_child(clouds)
@@ -182,8 +185,9 @@ func _ready() -> void:
 
 	_build_env()
 
-	var vc_strip := preload("res://scripts/vc_strip.gd").new()
-	add_child(vc_strip)
+	if world.is_sa:
+		var vc_strip := preload("res://scripts/vc_strip.gd").new()
+		add_child(vc_strip)
 
 	if start_weather > 0:
 		remaster.set_weather(start_weather)
@@ -194,7 +198,7 @@ func _ready() -> void:
 	player.yaw = 0.20
 	player.pitch = -0.14
 	add_child(player)
-	player.global_position = SPAWN + Vector3(0, 6.0, 0)
+	player.global_position = _spawn_point + Vector3(0, 6.0, 0)
 
 	for a in _args:
 		if a.begins_with("--cam="):
@@ -497,16 +501,16 @@ func _process(delta: float) -> void:
 		world.fast_load = false
 		_teleport_pending = false
 
-	if not _started and world.is_ready_at(SPAWN):
-		var gy0: float = _ground_at(SPAWN.x, SPAWN.z)
+	if not _started and world.is_ready_at(_spawn_point):
+		var gy0: float = _ground_at(_spawn_point.x, _spawn_point.z)
 		if gy0 > -15.0:
 			_started = true
 			world.fast_load = false
 			if not _args.has("--cam="):
-				player.global_position = Vector3(SPAWN.x, gy0 + 0.25, SPAWN.z)
+				player.global_position = Vector3(_spawn_point.x, gy0 + 0.25, _spawn_point.z)
 				player.velocity = Vector3.ZERO
 			player.enabled = true
-			if remaster != null:
+			if remaster != null and world.is_sa:
 				remaster.build_grove_2026(Callable(self, "_ground_at"))
 				remaster.set_night_lights(is_night_or_dusk())
 			_spawn_initial_grove()
@@ -526,8 +530,8 @@ func _process(delta: float) -> void:
 	if _respawn_t >= 0.0:
 		_respawn_t -= delta
 		if _respawn_t < 0.0:
-			var gy_r: float = _ground_at(SPAWN.x, SPAWN.z)
-			player.respawn(Vector3(SPAWN.x, maxf(gy_r, 0.0) + 0.3, SPAWN.z))
+			var gy_r: float = _ground_at(_spawn_point.x, _spawn_point.z)
+			player.respawn(Vector3(_spawn_point.x, maxf(gy_r, 0.0) + 0.3, _spawn_point.z))
 			heat = 0.0
 
 	if _started and player.car == null and not player.dead and player.global_position.y < -25.0:
@@ -1334,10 +1338,14 @@ func _run_selftest() -> void:
 	report["surfaces_visibles_por_tipo"] = by_cat
 	report["nodes"] = int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
 	report["phys_ticks"] = Engine.physics_ticks_per_second
+	report["modo"] = "san_andreas" if world.is_sa else "costa_violeta"
+	report["inicio_jugable"] = _started and player.enabled
+	if not world.is_sa:
+		report["ok"] = report["inicio_jugable"] and report["ground_hit"] != "none" and world.total_objects > 80 and mobs.size() >= 5 and cars.size() >= 4 and not shared.is_empty()
 	var txt := JSON.stringify(report, "\t")
-	var f := FileAccess.open("res://selftest_report.json", FileAccess.WRITE)
+	var f := FileAccess.open("user://selftest_report.json", FileAccess.WRITE)
 	if f != null:
 		f.store_string(txt)
 		f.close()
 	print("SELFTEST_JSON=", txt)
-	get_tree().quit()
+	get_tree().quit(0 if report["ok"] else 1)

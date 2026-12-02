@@ -46,14 +46,30 @@ var _vis_set: Array = []           # last rendered visible ckeys (change detecti
 func _init() -> void:
 	assets = SAAssets.new(DATA_DIR)
 
+var local_coast: Node3D
+
 func _ready() -> void:
-	var meta = JSON.parse_string(FileAccess.get_file_as_string(DATA_DIR.path_join("world_meta.json")))
-	if not (meta is Dictionary):
-		push_warning("SAMap: world_meta.json ausente o corrupto, el mapa no se cargara")
-		meta = {}
-	chunk_size = float(meta.get("chunkSize", 200))
-	for k in meta.get("chunks", []):
-		available[str(k)] = true
+	var meta_path := DATA_DIR.path_join("world_meta.json")
+	var meta: Variant = null
+	if FileAccess.file_exists(meta_path):
+		var parser := JSON.new()
+		if parser.parse(FileAccess.get_file_as_string(meta_path)) == OK:
+			meta = parser.data
+	if meta is Dictionary:
+		var raw_size: Variant = meta.get("chunkSize", 200)
+		var ids: Variant = meta.get("chunks", [])
+		if (raw_size is float or raw_size is int) and float(raw_size) > 0 and ids is Array:
+			chunk_size = float(raw_size)
+			for k in ids:
+				available[str(k)] = true
+			if available.has("0_0") and FileAccess.file_exists(DATA_DIR.path_join("world_chunks/c_0_0.json")):
+				return
+	available.clear()
+	is_sa = false
+	local_coast = preload("res://scripts/costa_local.gd").new()
+	add_child(local_coast)
+	total_objects = local_coast.build()
+	print("Bahía Omega: modo Costa Violeta autónomo; sin datos externos de San Andreas.")
 
 func force_reload_around(p: Vector3) -> void:
 	_last_key = ""
@@ -61,6 +77,8 @@ func force_reload_around(p: Vector3) -> void:
 	update_around(p)
 
 func update_around(p: Vector3) -> void:
+	if not is_sa:
+		return
 	var cx: int = int(floor(p.x / chunk_size))
 	var cz: int = int(floor(p.z / chunk_size))
 	var key := "%d_%d" % [cx, cz]
@@ -319,7 +337,7 @@ func save_edits() -> void:
 	pass
 
 func zone_name(p: Vector3) -> String:
-	return assets.get_zone_name_at(p)
+	return assets.get_zone_name_at(p) if is_sa else "COSTA VIOLETA"
 
 func get_block(p: Vector3i) -> int:
 	return Blocks.STONE if placed.has(p) else Blocks.AIR
