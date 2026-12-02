@@ -102,9 +102,7 @@ var _spd_t: float = 0.0
 var _ccam_t: float = -1.0
 var _ccam_pos := Vector3.ZERO
 var _death_t: float = -1.0
-var _death_style: int = 0
 var _death_pos := Vector3.ZERO
-var _body_rest := Vector3.ZERO
 var _chaos_t: float = 0.0
 var _chaos_kind: int = -1
 var _chaos_acc: float = 0.0
@@ -287,6 +285,25 @@ func _emissive(col: Color, e: float = 2.2) -> StandardMaterial3D:
 	m.emission_energy_multiplier = e
 	return m
 
+func _matte(c: Color, roughness := 0.88) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = c
+	mat.roughness = roughness
+	return mat
+
+func _local_label(caption: String, height: float, parent: Node3D) -> void:
+	var label := Label3D.new()
+	label.text = caption
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.font_size = 36
+	label.pixel_size = 0.009
+	label.modulate = Color("#e7e4da")
+	label.outline_size = 5
+	label.visibility_range_end = 28.0
+	label.visibility_range_end_margin = 4.0
+	label.position.y = height
+	parent.add_child(label)
+
 func _add_marker(p: Vector3, type: String, label: String, col: Color) -> void:
 	var root := Node3D.new()
 	add_child(root)
@@ -294,48 +311,20 @@ func _add_marker(p: Vector3, type: String, label: String, col: Color) -> void:
 	var body := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(5.0, 3.2, 3.6)
-	bm.material = _emissive(col, 0.9)
+	bm.material = _matte(Color("#706b60").lerp(col, 0.14))
 	body.mesh = bm
 	body.position.y = 1.6
 	root.add_child(body)
 	var roof := MeshInstance3D.new()
 	var rm := BoxMesh.new()
 	rm.size = Vector3(5.4, 0.3, 4.0)
-	rm.material = _emissive(col, 3.0)
+	rm.material = _matte(Color("#3f443f").lerp(col, 0.17))
 	roof.mesh = rm
 	roof.position.y = 3.3
 	root.add_child(roof)
-	var beam := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.25
-	cm.bottom_radius = 0.25
-	cm.height = 60.0
-	var bmat := StandardMaterial3D.new()
-	bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	bmat.albedo_color = Color(col.r, col.g, col.b, 0.35)
-	cm.material = bmat
-	beam.mesh = cm
-	beam.position.y = 30.0
-	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(beam)
-	var lbl := Label3D.new()
-	lbl.text = label
-	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lbl.font_size = 56
-	lbl.pixel_size = 0.012
-	lbl.modulate = col
-	lbl.outline_size = 12
-	lbl.no_depth_test = true
-	lbl.position.y = 5.2
-	root.add_child(lbl)
-	var lt := OmniLight3D.new()
-	lt.light_color = col
-	lt.light_energy = 2.5
-	lt.omni_range = 16.0
-	lt.position.y = 4.0
-	root.add_child(lt)
-	var clerk := _make_figure(Color(0.9, 0.7, 0.55), col)
+	# Close-range sign is occluded normally by surrounding buildings.
+	_local_label(label.split("  [", true, 1)[0], 3.85, root)
+	var clerk := _make_figure(Color(0.9, 0.7, 0.55), Color("#5d5f60").lerp(col, 0.21))
 	clerk.position = Vector3(0, 0, 2.6)
 	root.add_child(clerk)
 	_markers.append({"pos": p, "type": type, "name": label, "cool": 0.0, "node": root})
@@ -388,7 +377,7 @@ func _add_ore(p: Vector3) -> void:
 		var c := MeshInstance3D.new()
 		var cm := BoxMesh.new()
 		cm.size = Vector3.ONE * _rng.randf_range(0.22, 0.38)
-		cm.material = _emissive(kind[1], 1.2)
+		cm.material = _matte(Color("#8d877d").lerp(kind[1], 0.62), 0.68)
 		c.mesh = cm
 		c.position = Vector3(_rng.randf_range(-0.6, 0.6), _rng.randf_range(-0.2, 0.6), 0.66)
 		c.rotation = Vector3(_rng.randf() * 3, _rng.randf() * 3, 0)
@@ -401,48 +390,34 @@ func _add_portal(p: Vector3) -> void:
 	root.global_position = p + Vector3(0, 1.9, 0)
 	var ring := MeshInstance3D.new()
 	var tm := TorusMesh.new()
-	tm.inner_radius = 1.5
-	tm.outer_radius = 1.85
-	tm.material = _emissive(Color(0.7, 0.2, 1.0), 4.0)
+	tm.inner_radius = 1.35
+	tm.outer_radius = 1.55
+	tm.material = _matte(Color("#5a6269"), 0.69)
 	ring.mesh = tm
 	ring.rotation.x = PI / 2.0
 	root.add_child(ring)
+
+	# Restrained translucent surface. No additive blend, light source, or spill.
 	var disc := MeshInstance3D.new()
 	var qm := QuadMesh.new()
-	qm.size = Vector2(3.1, 3.1)
+	qm.size = Vector2(2.65, 2.65)
 	var sm := ShaderMaterial.new()
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
-render_mode unshaded, cull_disabled, blend_add;
+render_mode unshaded, cull_disabled, blend_mix;
 void fragment() {
-	vec2 p = UV - 0.5;
-	float r = length(p) * 2.0;
-	float a = atan(p.y, p.x);
-	float s = sin(a * 5.0 + r * 12.0 - TIME * 3.0) * 0.5 + 0.5;
-	float m = smoothstep(1.0, 0.85, r);
-	ALBEDO = mix(vec3(0.5, 0.05, 1.0), vec3(0.0, 1.0, 0.9), s) * (1.2 - r * 0.5);
-	ALPHA = m * (0.55 + 0.35 * s);
+	float r = length(UV - 0.5) * 2.0;
+	float ripple = sin(r * 12.0 - TIME * 1.6) * 0.5 + 0.5;
+	ALBEDO = mix(vec3(0.11, 0.17, 0.19), vec3(0.25, 0.32, 0.34), ripple);
+	ALPHA = (1.0 - smoothstep(0.75, 1.0, r)) * 0.51;
 }
 """
 	sm.shader = sh
 	qm.material = sm
 	disc.mesh = qm
 	root.add_child(disc)
-	var lt := OmniLight3D.new()
-	lt.light_color = Color(0.7, 0.2, 1.0)
-	lt.light_energy = 4.0
-	lt.omni_range = 18.0
-	root.add_child(lt)
-	var lbl := Label3D.new()
-	lbl.text = "PORTAL"
-	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lbl.pixel_size = 0.012
-	lbl.font_size = 56
-	lbl.modulate = Color(0.85, 0.5, 1.0)
-	lbl.no_depth_test = true
-	lbl.position.y = 2.7
-	root.add_child(lbl)
+	_local_label("Viaje rápido", 1.75, root)
 	_portals.append({"node": root, "pos": p})
 
 func _make_gull() -> Node3D:
@@ -605,13 +580,20 @@ func _unhandled_input(ev: InputEvent) -> void:
 		KEY_P:
 			_pet_press()
 		KEY_F6:
-			_start_trip(-1)
+			if ev.shift_pressed:
+				_start_trip(-1)
+				get_viewport().set_input_as_handled()
 		KEY_F2:
 			_spawn_crash_arena()
 		KEY_F3:
 			_start_chaos(-1)
 		KEY_F4:
-			summon_dragon()
+			if not ev.ctrl_pressed:
+				summon_dragon()
+				get_viewport().set_input_as_handled()
+		KEY_F12:
+			summon_wither()
+			get_viewport().set_input_as_handled()
 
 func _nearest_marker(r: float) -> Dictionary:
 	var pp: Vector3 = game.player.global_position
@@ -907,12 +889,7 @@ func _update_trip(delta: float) -> void:
 		_end_trip()
 
 func _say_tts(text: String, pitch: float = 1.0) -> void:
-	var voices: PackedStringArray = DisplayServer.tts_get_voices_for_language("es")
-	if voices.is_empty():
-		voices = DisplayServer.tts_get_voices_for_language("en")
-	if voices.is_empty():
-		return
-	DisplayServer.tts_speak(text, voices[0], 80, pitch, 0.85)
+	preload("res://scripts/npc_dialogue_es_cl.gd").speak(text, 78, pitch)
 
 # ------------------------------------------------------------------ crash arena
 func _spawn_crash_arena() -> void:
@@ -954,7 +931,7 @@ func _spawn_crash_arena() -> void:
 			var mi := MeshInstance3D.new()
 			var bm := BoxMesh.new()
 			bm.size = Vector3(1.2, 1.2, 1.2)
-			bm.material = _emissive(Color.from_hsv(float(ix) / 6.0, 0.85, 1.0), 0.5)
+			bm.material = _matte(Color("#8a785f").lightened(float(ix) * 0.021))
 			mi.mesh = bm
 			rbdy.add_child(mi)
 			var cs := CollisionShape3D.new()
@@ -1238,12 +1215,13 @@ func _burst(pos: Vector3, col: Color, count: int, speed: float, life: float = 1.
 	p.global_position = pos
 	get_tree().create_timer(life + 0.5, true, false, true).timeout.connect(p.queue_free)
 
-func _boom(pos: Vector3, radius: float = 5.0, power: float = 40.0) -> void:
+func _boom(pos: Vector3, radius: float = 5.0, power: float = 40.0, harm_player := true) -> void:
 	if game.physics_mod != null:
 		game.physics_mod.spawn_explosion_fx(pos, radius)
 	if game.world != null and game.world.has_method("explode"):
 		game.world.explode(pos, radius, power)
-	game.player.on_explosion(pos, radius, power * 0.6)
+	if harm_player:
+		game.player.on_explosion(pos, radius, power * 0.6)
 	game.play_sfx("explosion", -4.0, randf_range(0.8, 1.2))
 
 # ------------------------------------------------------------------ camara de choque
@@ -1280,76 +1258,53 @@ func _update_crash_cam(delta: float) -> void:
 			if _death_t < 0.0:
 				Engine.time_scale = 1.0
 
-# ------------------------------------------------------------------ muerte espectacular
+# ------------------------------------------------------------------ caída y reaparición
 func _update_death(delta: float) -> void:
 	var pl = game.player
 	var rdt: float = _real_dt(delta)
 	if pl.dead and _death_t < 0.0:
 		_death_t = 0.0
-		_death_style = _rng.randi_range(0, 2)
 		_death_pos = pl.global_position
-		_body_rest = pl.body_root.position if pl.body_root != null else Vector3.ZERO
-		match _death_style:
-			0:
-				game.toast("MUERTE NEON: ¡fuegos artificiales!")
-			1:
-				game.toast("LA ENTIDAD TE RECLAMA...")
-				_say_tts("Todavia no es tu hora.", 0.55)
-				_add_portal(_death_pos + Vector3(0, 0.1, 0))
-			2:
-				game.toast("BIG BANG")
-				_boom(_death_pos + Vector3(2, 0, 0), 7.0, 30.0)
-	if _death_t >= 0.0:
-		_death_t += rdt
-		var t: float = _death_t
-		var cam: Camera3D = pl.cam
-		var up: float = 0.0
-		match _death_style:
-			0:
-				up = t * 2.2
-				_chaos_acc += rdt
-				if _chaos_acc > 0.3:
-					_chaos_acc = 0.0
-					_burst(_death_pos + Vector3(_rng.randf_range(-4, 4), 4.0 + _rng.randf_range(0, 5), _rng.randf_range(-4, 4)), Color.from_hsv(_rng.randf(), 0.9, 1.0), 90, 9.0, 1.5)
-			1:
-				up = t * t * 1.3
-			2:
-				up = t * 1.2
-				_chaos_acc += rdt
-				if _chaos_acc > 0.35:
-					_chaos_acc = 0.0
-					_boom(_death_pos + Vector3(_rng.randf_range(-6, 6), 0, _rng.randf_range(-6, 6)), 4.5, 12.0)
-		if pl.body_root != null:
-			pl.body_root.position = _body_rest + Vector3(0, up, 0)
-			pl.body_root.rotation.y += rdt * (6.0 if _death_style == 1 else 2.0)
-			if _death_style == 1:
-				pl.body_root.scale = Vector3.ONE * maxf(0.05, 1.0 - t * 0.28)
-			pl.body_root.visible = true
-		var a: float = t * 0.9 + 1.0
-		cam.global_position = _death_pos + Vector3(cos(a) * (6.0 + t * 1.5), 2.0 + t * 1.2 + up * 0.5, sin(a) * (6.0 + t * 1.5))
-		cam.look_at(_death_pos + Vector3(0, 1.0 + up * 0.6, 0))
-		Engine.time_scale = 0.3 if t < 2.6 else lerpf(0.3, 1.0, clampf((t - 2.6) / 0.8, 0.0, 1.0))
-		if not pl.dead or t > 4.5:
-			_death_t = -1.0
-			Engine.time_scale = 1.0
-			if pl.body_root != null:
-				pl.body_root.position = _body_rest
-				pl.body_root.scale = Vector3.ONE
-				pl.body_root.rotation.y = 0.0
+		game.toast("Has caído. Volverás en unos segundos.")
+	if _death_t < 0.0:
+		return
+	if not pl.dead:
+		_death_t = -1.0
+		Engine.time_scale = 1.0
+		return
+	_death_t += rdt
+	var t := minf(_death_t, 3.0)
+	var cam: Camera3D = pl.cam
+	var angle := t * 0.29 + 1.0
+	cam.global_position = _death_pos + Vector3(cos(angle) * 5.5, 2.1 + t * 0.45, sin(angle) * 5.5)
+	cam.look_at(_death_pos + Vector3.UP * 0.55)
+	Engine.time_scale = lerpf(0.78, 1.0, clampf(t / 1.75, 0.0, 1.0))
 
 # ------------------------------------------------------------------ eventos de caos
 const BossDragonScript := preload("res://scripts/boss_dragon.gd")
 var _dragon: Node = null
 
-## Invoca el dragon (F4 o menu DRAGON). Una sola instancia a la vez.
+var _wither: Node = null
+
 func summon_dragon() -> void:
-	if _dragon != null and is_instance_valid(_dragon):
-		game.toast("El dragon ya esta aqui")
+	_summon_boss(false)
+
+func summon_wither() -> void:
+	_summon_boss(true)
+
+func _summon_boss(spectral: bool) -> void:
+	if not is_instance_valid(game.player) or game.player.dead or not game.player.enabled:
 		return
-	_dragon = BossDragonScript.new()
-	game.add_child(_dragon)
-	_dragon.setup(game)
-	game.add_heat(30.0)
+	if is_instance_valid(_dragon) or is_instance_valid(_wither):
+		game.toast("Ya hay un encuentro activo")
+		return
+	var boss := BossDragonScript.new()
+	if spectral:
+		_wither = boss
+	else:
+		_dragon = boss
+	game.add_child(boss)
+	boss.setup(game, spectral)
 
 func _start_chaos(kind: int) -> void:
 	if _chaos_t > 0.0:

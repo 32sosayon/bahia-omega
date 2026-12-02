@@ -12,9 +12,14 @@ const GTA6HudScript := preload("res://scripts/gta6_hud.gd")
 const PhysicsModScript := preload("res://scripts/physics_mod.gd")
 const SARemasterScript := preload("res://scripts/sa_remaster.gd")
 const LifeScript := preload("res://scripts/life_systems.gd")
+const BAHIAAircraftScript := preload("res://scripts/kit/bahia_aircraft.gd")
+const MCPYRealmScript := preload("res://scripts/mcpy_realm.gd")
+const CityYardScript := preload("res://scripts/kit/city_voxel_yard.gd")
+const CityExtrasScript := preload("res://scripts/city_extras.gd")
 
 const DAY_LENGTH := 420.0
 const SPAWN := Vector3(0.0, 2.5, 2.0)      # Grove Street (cul-de-sac origin)
+var _spawn_point := SPAWN
 var MAX_TRAFFIC: int = 4
 var MAX_CIVIL: int = 5
 var MAX_GROVE: int = 2
@@ -45,23 +50,23 @@ const VISUAL_PRESETS := [
 		"dynamic": true
 	},
 	{
-		"name": "VICE NEON NOCHE",
+		"name": "NOCHE NATURAL",
 		"dynamic": false,
-		"hour": 20.8,
-		"sky_top": Color(0.03, 0.04, 0.26),
-		"sky_hor": Color(0.60, 0.10, 0.72),
-		"gnd_hor": Color(0.32, 0.09, 0.58),
-		"sun_col": Color(1.0, 0.47, 0.66),
-		"sun_energy": 0.85,
-		"sun_rot": Vector3(-22, -48, 0),
-		"bounce_col": Color(0.0, 0.90, 1.0),
-		"bounce_energy": 0.72,
-		"amb_energy": 0.88,
-		"fog_col": Color(0.32, 0.18, 0.66),
-		"fog_dens": 0.00052,
-		"sat": 1.46,
-		"con": 1.18,
-		"glow": true
+		"hour": 21.5,
+		"sky_top": Color(0.08, 0.11, 0.19),
+		"sky_hor": Color(0.22, 0.26, 0.34),
+		"gnd_hor": Color(0.15, 0.17, 0.22),
+		"sun_col": Color(0.79, 0.84, 0.94),
+		"sun_energy": 0.32,
+		"sun_rot": Vector3(-36, -48, 0),
+		"bounce_col": Color(0.68, 0.72, 0.81),
+		"bounce_energy": 0.18,
+		"amb_energy": 0.48,
+		"fog_col": Color(0.22, 0.26, 0.34),
+		"fog_dens": 0.00035,
+		"sat": 0.94,
+		"con": 1.00,
+		"glow": false
 	},
 	{
 		"name": "CALIFORNIA MEDIODIA",
@@ -98,7 +103,6 @@ var hud: Control
 
 var sun: DirectionalLight3D
 var bounce_light: DirectionalLight3D
-var street_lamps: Array[OmniLight3D] = []
 var life: Node = null
 var env: Environment
 var sky_mat: ProceduralSkyMaterial
@@ -115,11 +119,20 @@ var crosshair_mob: Mob = null
 var event_blip_pos := Vector3.ZERO
 var event_blip_ttl: float = 0.0
 
+var aircraft: Node3D
+var mcpy_realm: CanvasLayer
+var city_yard: Node3D
+var city_extras: Node3D
 var show_map_menu: bool = false
 var show_help_menu: bool = false
 var _spawn_car_idx: int = 0
 var _teleport_pending: bool = false
 var _teleport_target := Vector3.ZERO
+var _teleport_origin := Vector3.ZERO
+var _teleport_wait := 0.0
+var _teleport_retries := 0
+var _checkpoint_safe := Vector3.ZERO
+var _checkpoint_clock := 0.0
 var _spawn_t: float = 0.0
 var _crosshair_t: float = 0.0
 var _respawn_t: float = -1.0
@@ -155,6 +168,8 @@ func _ready() -> void:
 
 	world = SAMap.new()
 	add_child(world)
+	if world.local_coast != null:
+		_spawn_point = world.local_coast.spawn
 	var clouds = preload("res://scripts/craft_clouds.gd").new()   # nubes de cubos estilo Craft (fogleman/craft, MIT)
 	clouds.game = self
 	add_child(clouds)
@@ -182,9 +197,6 @@ func _ready() -> void:
 
 	_build_env()
 
-	var vc_strip := preload("res://scripts/vc_strip.gd").new()
-	add_child(vc_strip)
-
 	if start_weather > 0:
 		remaster.set_weather(start_weather)
 
@@ -194,7 +206,7 @@ func _ready() -> void:
 	player.yaw = 0.20
 	player.pitch = -0.14
 	add_child(player)
-	player.global_position = SPAWN + Vector3(0, 6.0, 0)
+	player.global_position = _spawn_point + Vector3(0, 6.0, 0)
 
 	for a in _args:
 		if a.begins_with("--cam="):
@@ -219,6 +231,17 @@ func _ready() -> void:
 	add_child(interiors_node)
 	interiors_node.setup(self, life)
 	life.interiors = interiors_node
+	city_yard = CityYardScript.new()
+	add_child(city_yard)
+	city_extras = CityExtrasScript.new()
+	add_child(city_extras)
+	city_extras.setup(self)
+	mcpy_realm = MCPYRealmScript.new()
+	add_child(mcpy_realm)
+	mcpy_realm.setup(self)
+	aircraft = BAHIAAircraftScript.new()
+	add_child(aircraft)
+	aircraft.setup(self)
 	toast("🌴 GTA: Vice City x Leonida IA | [WASD] Mover | [E] Auto | [G/H] Hablar | [M] Mapa | [F8] Cambiar Look | [U] Spawn Auto")
 
 # ---------------------------------------------------------------- environment & GTA 6 look
@@ -232,14 +255,16 @@ func _build_env() -> void:
 	sky.sky_material = sky_mat
 	env.sky = sky
 	env.background_mode = Environment.BG_SKY
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_sky_contribution = 0.0
+	env.ambient_light_color = Color(0.88, 0.89, 0.91)
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.25
+	env.tonemap_exposure = 1.12
 	env.fog_enabled = true
 	env.fog_density = 0.00046
 	env.adjustment_enabled = true
-	env.adjustment_saturation = float(ai_data.reshade.get("saturation", 1.24))
-	env.adjustment_contrast = float(ai_data.reshade.get("contrast", 1.10))
+	env.adjustment_saturation = 1.0
+	env.adjustment_contrast = 1.02
 	env.glow_intensity = 0.55
 	env.glow_bloom = 0.18
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
@@ -295,27 +320,6 @@ void fragment() {
 	safety.position.y = -38.0
 	add_child(safety)
 
-	# Vice City neon street lights — posicionadas en Grove Street (Y≈3 = altura farola real)
-	var lamp_positions := [
-		{"pos": Vector3(-6.0, 3.2, -9.0),  "col": Color(1.0, 0.18, 0.56), "range": 20.0, "energy": 4.0},  # pink
-		{"pos": Vector3(9.0, 3.2, -4.0),   "col": Color(0.0, 0.90, 1.0),  "range": 20.0, "energy": 3.8},  # cyan
-		{"pos": Vector3(-2.0, 3.2, 8.0),   "col": Color(0.72, 0.0, 1.0),  "range": 18.0, "energy": 3.6},  # purple
-		{"pos": Vector3(14.0, 3.2, -14.0), "col": Color(0.0, 1.0, 0.56),  "range": 16.0, "energy": 3.2},  # green
-		{"pos": Vector3(-16.0, 3.2, 4.0),  "col": Color(1.0, 0.56, 0.0),  "range": 16.0, "energy": 3.0},  # orange
-		{"pos": Vector3(0.0, 3.2, -18.0),  "col": Color(1.0, 0.18, 0.56), "range": 15.0, "energy": 2.8},  # pink
-		{"pos": Vector3(-10.0, 3.2, -18.0),"col": Color(0.0, 0.76, 1.0),  "range": 15.0, "energy": 2.8},  # blue
-	]
-	for lp in lamp_positions:
-		var ol := OmniLight3D.new()
-		ol.light_color = lp["col"]
-		ol.light_energy = float(lp["energy"]) * 1.25
-		ol.omni_range = lp["range"]
-		ol.shadow_enabled = false
-		ol.position = lp["pos"]
-		ol.visible = false
-		add_child(ol)
-		street_lamps.append(ol)
-
 func _apply_visual_preset(idx: int) -> void:
 	visual_preset_idx = posmod(idx, VISUAL_PRESETS.size())
 	var p: Dictionary = VISUAL_PRESETS[visual_preset_idx]
@@ -334,38 +338,40 @@ func _apply_visual_preset(idx: int) -> void:
 	bounce_light.light_color = p["bounce_col"]
 	bounce_light.light_energy = float(p["bounce_energy"])
 	env.ambient_light_energy = float(p["amb_energy"])
+	env.ambient_light_color = Color(0.79, 0.83, 0.90) if is_night_or_dusk() else Color(0.88, 0.89, 0.91)
 	env.fog_light_color = p["fog_col"]
 	env.fog_density = float(p["fog_dens"])
-	env.adjustment_saturation = float(p["sat"])
-	env.adjustment_contrast = float(p["con"])
-	env.glow_enabled = bool(p["glow"]) and (perf_mgr == null or perf_mgr.glow_ok)
+	env.adjustment_saturation = minf(float(p["sat"]), 1.06)
+	env.adjustment_contrast = minf(float(p["con"]), 1.06)
+	env.glow_enabled = false
 	var dark_now: bool = is_night_or_dusk()
-	for ol in street_lamps:
-		ol.visible = dark_now
 	if remaster != null:
 		remaster.set_night_lights(dark_now)
 
 func _update_dynamic_daynight(delta: float) -> void:
 	tod = fmod(tod + delta / DAY_LENGTH, 1.0)
 	var ang: float = tod * TAU - PI * 0.5
-	sun.rotation = Vector3(-sin(ang) * 1.15 - 0.18, 0.72, 0.0)
 	var day: float = clampf(sin(ang) * 1.55 + 0.25, 0.0, 1.0)
 	var sunset: float = clampf(1.0 - absf(sin(ang)) * 2.4, 0.0, 1.0) * clampf(sin(ang) + 0.45, 0.0, 1.0)
-	sun.light_energy = 0.55 + day * 1.0
-	sun.light_color = Color(0.55, 0.45, 0.85).lerp(Color(1.0, 0.95, 0.86), day).lerp(Color(1.0, 0.72, 0.44), sunset * 0.75)
-	bounce_light.light_energy = 0.34 + day * 0.14
-	bounce_light.light_color = Color(0.14, 0.24, 0.48).lerp(Color(0.58, 0.74, 0.96), day)
-	env.ambient_light_energy = 0.95 + day * 0.35
-	sky_mat.sky_top_color = Color(0.05, 0.07, 0.22).lerp(Color(0.16, 0.44, 0.88), day)
-	sky_mat.sky_horizon_color = Color(0.18, 0.14, 0.34).lerp(Color(0.72, 0.84, 0.96), day).lerp(Color(0.98, 0.58, 0.38), sunset * 0.85)
-	sky_mat.ground_horizon_color = sky_mat.sky_horizon_color.darkened(0.38)
-	sky_mat.ground_bottom_color = sky_mat.ground_horizon_color.darkened(0.50)
-	env.fog_light_color = sky_mat.sky_horizon_color.darkened(0.12 * (1.0 - day))
-	env.fog_density = lerpf(0.00058, 0.00038, day)
-	env.glow_enabled = day < 0.35 and (perf_mgr == null or perf_mgr.glow_ok)
+	# When the sun is below the horizon the moon stays above it, so surfaces lit
+	# from above keep their detail instead of the directional light shining upward.
+	sun.rotation = Vector3(-lerpf(0.62, maxf(0.34, sin(ang) * 1.15 + 0.18), day), 0.72, 0.0)
+	sun.light_energy = lerpf(0.25, 1.32, day)
+	sun.light_color = Color(0.79, 0.84, 0.94).lerp(Color(1.0, 0.95, 0.86), day).lerp(Color(1.0, 0.76, 0.52), sunset * 0.45)
+	bounce_light.light_energy = lerpf(0.13, 0.24, day)
+	bounce_light.light_color = Color(0.70, 0.73, 0.80).lerp(Color(0.78, 0.85, 0.94), day)
+	env.ambient_light_color = Color(0.77, 0.82, 0.89).lerp(Color(0.90, 0.91, 0.93), day)
+	env.ambient_light_energy = lerpf(0.47, 0.73, day)
+	env.adjustment_saturation = lerpf(0.94, 1.02, day)
+	env.adjustment_contrast = 1.02
+	sky_mat.sky_top_color = Color(0.07, 0.10, 0.17).lerp(Color(0.16, 0.44, 0.88), day)
+	sky_mat.sky_horizon_color = Color(0.18, 0.22, 0.30).lerp(Color(0.72, 0.84, 0.96), day).lerp(Color(0.92, 0.62, 0.43), sunset * 0.67)
+	sky_mat.ground_horizon_color = sky_mat.sky_horizon_color.darkened(0.30)
+	sky_mat.ground_bottom_color = sky_mat.ground_horizon_color.darkened(0.45)
+	env.fog_light_color = sky_mat.sky_horizon_color
+	env.fog_density = lerpf(0.00032, 0.00038, day)
+	env.glow_enabled = false
 	var dark_dyn: bool = is_night_or_dusk()
-	for ol in street_lamps:
-		ol.visible = dark_dyn
 	if remaster != null:
 		remaster.set_night_lights(dark_dyn)
 
@@ -395,6 +401,16 @@ func advance_time() -> void:
 func handle_menu_input(ev: InputEvent) -> bool:
 	if not (ev is InputEventKey) or not ev.pressed or ev.echo:
 		return false
+	if ev.physical_keycode == KEY_F9 and ev.ctrl_pressed:
+		if audio_engine != null:
+			audio_engine.muted = not audio_engine.muted
+			toast("Audio: " + ("SILENCIADO" if audio_engine.muted else "ACTIVO"))
+		return true
+	if hud != null and hud.has_method("handle_interface_input") and hud.handle_interface_input(ev):
+		return true
+	if aircraft != null and aircraft.handle_input(ev):
+		get_viewport().set_input_as_handled()
+		return true
 	match ev.physical_keycode:
 		KEY_F1:
 			show_help_menu = not show_help_menu
@@ -412,28 +428,20 @@ func handle_menu_input(ev: InputEvent) -> bool:
 			_apply_visual_preset(visual_preset_idx + 1)
 			toast("Look Visual GTA 6: " + visual_preset_name)
 			return true
-		KEY_F10:
-			if perf_mgr != null:
-				toast("Rendimiento: " + perf_mgr.cycle_mode())
-			return true
-		KEY_F11:
-			if perf_mgr != null:
-				toast("Modo: " + perf_mgr.toggle_cine())
-			return true
 		KEY_U:
 			_spawn_next_vehicle()
 			return true
 		KEY_F5:
-			player.health = 100.0
-			player.armor = 100.0
-			heat = 0.0
-			play_sfx("cash", -7.0, 1.1)
-			toast("Salud/Blindaje al 100% y estrellas limpias!")
+			if city_extras != null and _started:
+				city_extras.toggle_tour()
 			return true
-		KEY_F9:
-			if audio_engine != null:
-				audio_engine.muted = not audio_engine.muted
-				toast("Audio: " + ("SILENCIADO" if audio_engine.muted else "ACTIVO"))
+		KEY_O:
+			if city_extras != null and _started:
+				city_extras.take_photo()
+			return true
+		KEY_L:
+			if city_extras != null and _started:
+				city_extras.tune_bulletin()
 			return true
 	if show_map_menu:
 		var idx: int = -1
@@ -452,13 +460,26 @@ func _teleport_to_landmark(idx: int) -> void:
 	var lm: Dictionary = world.assets.landmarks[idx]
 	var p: Array = lm.get("pos", [0, 2, 0])
 	var dst := Vector3(float(p[0]), float(p[1]) + 2.5, float(p[2]))
+	# The legacy downtown anchor sits inside a building. Use its measured street.
+	if idx == 1 and world.is_sa:
+		dst = CityExtrasScript.SITES[1]["pos"]
+	elif idx == 4 and world.is_sa:
+		dst = BAHIAAircraftScript.ENTRANCE
+	if aircraft != null and aircraft.is_piloting():
+		toast("Aterriza antes de usar el viaje rápido.")
+		return
+	if not _started or _teleport_pending:
+		return
 	if player.car != null:
 		player.force_exit_car(false)
+	_teleport_origin = player.global_position
 	player.global_position = dst + Vector3(0, 14.0, 0)
 	player.velocity = Vector3.ZERO
 	player.enabled = false
 	_teleport_target = dst
 	_teleport_pending = true
+	_teleport_wait = 0.0
+	_teleport_retries = 0
 	world.force_reload_around(dst)
 	play_sfx("ui", -7.0, 1.15)
 	toast("Viaje rapido -> %s (%s)..." % [str(lm.get("name", "San Andreas")), str(lm.get("region", ""))])
@@ -479,7 +500,7 @@ func _spawn_next_vehicle() -> void:
 # ---------------------------------------------------------------- main loop
 func _process(delta: float) -> void:
 	var focus := player.global_position
-	world.update_around(focus)
+	world.update_around(_teleport_target if _teleport_pending else focus)
 	if bool(VISUAL_PRESETS[visual_preset_idx].get("dynamic", false)):
 		_update_dynamic_daynight(delta)
 	water.global_position = Vector3(focus.x, -13.6, focus.z)
@@ -487,31 +508,50 @@ func _process(delta: float) -> void:
 	if event_blip_ttl > 0.0:
 		event_blip_ttl = maxf(0.0, event_blip_ttl - delta)
 
-	if _teleport_pending and world.is_ready_at(_teleport_target):
-		var gy: float = _ground_at(_teleport_target.x, _teleport_target.z)
-		if gy < -20.0:
-			gy = _teleport_target.y
-		player.global_position = Vector3(_teleport_target.x, gy + 0.4, _teleport_target.z)
-		player.velocity = Vector3.ZERO
-		player.enabled = true
-		world.fast_load = false
-		_teleport_pending = false
+	if _teleport_pending:
+		_teleport_wait += delta
+		if world.is_ready_at(_teleport_target):
+			var ground := _find_nearby_ground(_teleport_target)
+			if ground.is_finite():
+				player.global_position = ground + Vector3.UP * 0.4
+				player.velocity = Vector3.ZERO
+				player.enabled = true
+				_checkpoint_safe = player.global_position
+				world.fast_load = false
+				_teleport_pending = false
+		if _teleport_pending and _teleport_wait > 12.0:
+			_teleport_wait = 0.0
+			_teleport_retries += 1
+			if _teleport_retries <= 2:
+				_teleport_target = _teleport_origin if _teleport_retries == 1 else _spawn_point
+				world.force_reload_around(_teleport_target)
+				toast("No encontré suelo seguro en el destino; volvemos a un punto conocido.")
+			else:
+				# No infinite retry loop if the user's map files are incomplete.
+				player.global_position = _spawn_point + Vector3.UP
+				player.velocity = Vector3.ZERO
+				player.enabled = true
+				world.fast_load = false
+				_teleport_pending = false
+				toast("El mapa no encontró la colisión esperada cerca del destino.")
 
-	if not _started and world.is_ready_at(SPAWN):
-		var gy0: float = _ground_at(SPAWN.x, SPAWN.z)
+	if not _started and world.is_ready_at(_spawn_point):
+		var gy0: float = _ground_at(_spawn_point.x, _spawn_point.z)
 		if gy0 > -15.0:
 			_started = true
 			world.fast_load = false
 			if not _args.has("--cam="):
-				player.global_position = Vector3(SPAWN.x, gy0 + 0.25, SPAWN.z)
+				player.global_position = Vector3(_spawn_point.x, gy0 + 0.25, _spawn_point.z)
 				player.velocity = Vector3.ZERO
 			player.enabled = true
-			if remaster != null:
+			_checkpoint_safe = player.global_position
+			if remaster != null and world.is_sa:
 				remaster.build_grove_2026(Callable(self, "_ground_at"))
 				remaster.set_night_lights(is_night_or_dusk())
 			_spawn_initial_grove()
+			city_yard.build(self)
 
-	if _started:
+	if _started and (aircraft == null or not aircraft.is_piloting()):
 		_street_event(delta)
 		_spawn_t -= delta
 		if _spawn_t <= 0.0:
@@ -526,14 +566,26 @@ func _process(delta: float) -> void:
 	if _respawn_t >= 0.0:
 		_respawn_t -= delta
 		if _respawn_t < 0.0:
-			var gy_r: float = _ground_at(SPAWN.x, SPAWN.z)
-			player.respawn(Vector3(SPAWN.x, maxf(gy_r, 0.0) + 0.3, SPAWN.z))
+			var gy_r: float = _ground_at(_spawn_point.x, _spawn_point.z)
+			player.respawn(Vector3(_spawn_point.x, maxf(gy_r, 0.0) + 0.3, _spawn_point.z))
 			heat = 0.0
 
-	if _started and player.car == null and not player.dead and player.global_position.y < -25.0:
-		player.global_position = Vector3(player.global_position.x, 40.0, player.global_position.z)
-		player.velocity = Vector3.ZERO
-		toast("Rescatado del vacio")
+	if _started and not _teleport_pending and player.car == null and not player.dead and (aircraft == null or not aircraft.is_piloting()):
+		_checkpoint_clock -= delta
+		if _checkpoint_clock <= 0.0:
+			_checkpoint_clock = 0.5
+			if player.is_on_floor() and player.global_position.y > -16.0:
+				_checkpoint_safe = player.global_position
+		if player.global_position.y < -25.0:
+			_teleport_target = _checkpoint_safe
+			_teleport_origin = _spawn_point
+			_teleport_pending = true
+			_teleport_wait = 0.0
+			_teleport_retries = 0
+			player.enabled = false
+			player.velocity = Vector3.ZERO
+			world.force_reload_around(_teleport_target)
+			toast("Volviste al último punto con suelo.")
 
 	_debug_hooks()
 
@@ -546,6 +598,21 @@ func _update_crosshair_mob() -> void:
 		crosshair_mob = th["collider"] as Mob
 
 # ---------------------------------------------------------------- spawning
+# A short local ray avoids picking distant rooftops or the global safety plane.
+func _find_nearby_ground(dst: Vector3) -> Vector3:
+	for radius: float in [0.0, 3.0, 7.0, 14.0, 24.0, 36.0]:
+		for i in (1 if radius == 0.0 else 8):
+			var off := Vector2.from_angle(float(i) * TAU / 8.0) * radius
+			var p := dst + Vector3(off.x, 0, off.y)
+			var ray := PhysicsRayQueryParameters3D.create(p + Vector3.UP * 8.0, p - Vector3.UP * 18.0, 1)
+			var hit := get_world_3d().direct_space_state.intersect_ray(ray)
+			if not hit.is_empty():
+				var floor_pos: Vector3 = hit["position"]
+				var floor_normal: Vector3 = hit["normal"]
+				if floor_normal.y > 0.60 and floor_pos.y > -17.0:
+					return floor_pos
+	return Vector3.INF
+
 func _ground_at(x: float, z: float) -> float:
 	var q := PhysicsRayQueryParameters3D.create(Vector3(x, 420.0, z), Vector3(x, -30.0, z), 1)
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
@@ -609,8 +676,8 @@ func _spawn_initial_grove() -> void:
 ## Densidad de poblacion segun el nivel de calidad (QualityManager).
 func set_density(dens: float, _prop_dist: float) -> void:
 	MAX_TRAFFIC = maxi(1, int(round(4.0 * dens)))
-	MAX_CIVIL = maxi(1, int(round(5.0 * dens)))
-	MAX_GROVE = maxi(0, int(round(2.0 * dens)))
+	MAX_CIVIL = maxi(2, int(round(8.0 * dens)))
+	MAX_GROVE = maxi(0, int(round(3.0 * dens)))
 	MAX_DOGS = 1 if dens >= 0.8 else 0
 
 func _maintain_population() -> void:
@@ -853,16 +920,14 @@ func _ev_busker() -> void:
 	for i in 6:
 		var a: float = TAU * float(i) / 6.0 + randf() * 0.4
 		_mk(Mob.Kind.CIVIL if i % 2 == 0 else Mob.Kind.DANCER, center + Vector3(cos(a), 0, sin(a)) * randf_range(2.6, 3.6))
-	var lamp := OmniLight3D.new()
-	lamp.light_color = Color(1.0, 0.2, 0.8)
-	lamp.light_energy = 3.0
-	lamp.omni_range = 10.0
-	lamp.position = center + Vector3(0, 2.2, 0)
-	add_child(lamp)
-	var tw := create_tween().set_loops(24)
-	tw.tween_property(lamp, "light_color", Color(0.2, 0.9, 1.0), 0.5)
-	tw.tween_property(lamp, "light_color", Color(1.0, 0.2, 0.8), 0.5)
-	get_tree().create_timer(26.0).timeout.connect(lamp.queue_free)
+	if is_night_or_dusk():
+		var lamp := OmniLight3D.new()
+		lamp.light_color = Color(1.0, 0.88, 0.72)
+		lamp.light_energy = 0.9
+		lamp.omni_range = 8.0
+		lamp.position = center + Vector3(0, 2.8, 0)
+		add_child(lamp)
+		get_tree().create_timer(26.0).timeout.connect(lamp.queue_free)
 	toast("MUSICO CALLEJERO con publico - %s" % _dir_hint(center))
 
 ## Alguien pasea al perro; el perro corre alrededor.
@@ -1269,7 +1334,7 @@ func _run_selftest() -> void:
 		"chunks": world.loaded_count(),
 		"objects": world.total_objects,
 		"breakable_props": objs.size(),
-		"player_skinned": player.human != null,
+		"player_skinned": player.animator != null,
 		"mobs_total": mobs.size(),
 		"mobs_skinned": skinned_mobs,
 		"cars_total": cars.size(),
@@ -1284,31 +1349,19 @@ func _run_selftest() -> void:
 		"weather": SARemasterScript.WEATHER_NAMES[remaster.weather] if remaster != null else "CLEAR",
 		"zone": current_zone_name()
 	}
-	var cash0: int = cash
-	var hp_cars0: float = 0.0
-	life.summon_dragon()
-	var dr: Node = life._dragon
-	var mobs_hp0: float = 0.0
-	for mm in mobs:
-		mobs_hp0 += float((mm as Mob).health)
-	for _i in 140:
-		dr._process(0.1)
-	var mobs_hp1: float = 0.0
-	for mm2 in mobs:
-		if is_instance_valid(mm2):
-			mobs_hp1 += float((mm2 as Mob).health)
-	report["dragon_shots"] = dr.shots
-	report["dragon_ok"] = dr.shots >= 5 and dr.balls.size() == 0
-	report["dragon_mob_hp_lost"] = snappedf(mobs_hp0 - mobs_hp1, 0.1)
-	report["dragon_cash_after"] = cash - cash0
+	# Boss flight, damage and cleanup have an isolated test (tools/boss_test.gd).
+	# Don't manually tick a live boss against the real player in the startup test.
 	var shared := MapaCompartidoLib.selftest("res://mapa_compartido/mapa_compartido.json", "bahia-omega")
 	report["mapa_compartido_huella"] = shared
 	# Diagnostico del mapa: ¿hay malla fusionada, donde esta y que hay bajo el jugador?
 	var rmi: MeshInstance3D = world._render_mi
 	report["render_mi"] = rmi != null
-	if rmi != null and rmi.mesh != null:
-		report["render_surfaces"] = rmi.mesh.get_surface_count()
-		var ab: AABB = rmi.mesh.get_aabb()
+	if rmi != null and rmi.mesh != null and world.has_method("get_render_stats"):
+		var render_stats: Dictionary = world.get_render_stats()
+		report["render_batches"] = render_stats.get("batches", 0)
+		report["render_surfaces"] = render_stats.get("surfaces", 0)
+		report["textured_surfaces"] = render_stats.get("textured_surfaces", 0)
+		var ab: AABB = render_stats.get("bounds", AABB())
 		report["render_aabb_pos"] = str(ab.position)
 		report["render_aabb_size"] = str(ab.size)
 		report["render_visible"] = rmi.is_visible_in_tree()
@@ -1334,10 +1387,14 @@ func _run_selftest() -> void:
 	report["surfaces_visibles_por_tipo"] = by_cat
 	report["nodes"] = int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
 	report["phys_ticks"] = Engine.physics_ticks_per_second
+	report["modo"] = "san_andreas" if world.is_sa else "costa_violeta"
+	report["inicio_jugable"] = _started and player.enabled
+	if not world.is_sa:
+		report["ok"] = report["inicio_jugable"] and report["ground_hit"] != "none" and world.total_objects > 80 and mobs.size() >= 5 and cars.size() >= 4 and not shared.is_empty()
 	var txt := JSON.stringify(report, "\t")
-	var f := FileAccess.open("res://selftest_report.json", FileAccess.WRITE)
+	var f := FileAccess.open("user://selftest_report.json", FileAccess.WRITE)
 	if f != null:
 		f.store_string(txt)
 		f.close()
 	print("SELFTEST_JSON=", txt)
-	get_tree().quit()
+	get_tree().quit(0 if report["ok"] else 1)

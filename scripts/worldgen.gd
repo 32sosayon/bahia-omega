@@ -4,7 +4,7 @@ extends RefCounted
 ## beaches and forest. Chunks are generated with a 1-block border so meshing needs no neighbours.
 
 const CS := 16            # chunk size (x/z)
-const H := 72             # world height
+const H := 130             # world height
 const P := CS + 2         # padded size
 const PL := P * P         # padded layer
 const G := 12             # city ground level (top solid block)
