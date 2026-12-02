@@ -6,6 +6,17 @@ mascotas, portales DMT, arena de choques, ciclo dia/noche y 9 capitulos de lore.
 Teclas: WASD mover | E coche | B tienda | R atracar (mantener) | Q minar (mantener) | Z pescar |
 I inventario/crafteo | J diario | P mascota | F6 viaje DMT | F2 arena de choques | M mapa | F1 ayuda.
 
+## Barrio del Cruce · ciudad y bloques al mismo tiempo
+
+Este juego **arranca mirando al Barrio del Cruce**: casa escalonada, árboles de cubos, plaza, piedra y madera minable junto a los autos y peatones. No exige entrar en un menú ni atravesar el portal para ver bloques. Esta edición activa el avatar voxel y el catálogo al iniciar. En **Ctrl+K** puedes volver al avatar urbano; **E** sigue sirviendo para conducir o cruzar el portal cuando estás junto a él.
+
+- **WASD** moverte; **clic izquierdo** minar piezas interactivas; **clic derecho** colocar lo que tengas.
+- **9** recupera el catálogo de bloques, **Tab** lo abre. **I** muestra recetas; **Mayús+1** fabrica tablones con madera. **F6** cruza al bioma y vuelve.
+- **--city-classic** arranca sin el avatar voxel ni el encuadre inicial del distrito.
+- **--check-crossing** prueba Linux en datos de usuario temporales. Si aportas datos válidos de San Andreas, añade **--expect-sa** para verificar ese modo explícitamente.
+
+Se conservan el mapa y los guardados previos. El barrio usa piezas y texturas originales. No redistribuye datos comerciales de GTA, mods de los videos, ni Minecraft. Más en [Barrio del Cruce](docs/BARRIO-DEL-CRUCE.md).
+
 ## Jugar en una descarga limpia
 
 Abre `project.godot` con Godot 4.7 y pulsa **F5**. En Windows también puedes usar `JUGAR_GTA_SA_GTA6.bat`; en Linux, `sh jugar.sh`. Si tu binario no está en el PATH, configura la variable `GODOT` con su ruta.

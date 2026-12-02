@@ -140,6 +140,7 @@ var _event_t: float = 32.0
 var _started: bool = false
 var _args: PackedStringArray
 var _shot_path: String = ""
+var _has_camera_override := false
 var _frames: int = 0
 var _post_frames: int = 0
 var _selftest_done: bool = false
@@ -211,6 +212,9 @@ func _ready() -> void:
 	for a in _args:
 		if a.begins_with("--cam="):
 			var v := a.substr(6).split(",")
+			if v.size() != 5:
+				continue
+			_has_camera_override = true
 			player.global_position = Vector3(float(v[0]), float(v[1]), float(v[2]))
 			player.yaw = deg_to_rad(float(v[3]))
 			player.pitch = float(v[4])
@@ -540,7 +544,7 @@ func _process(delta: float) -> void:
 		if gy0 > -15.0:
 			_started = true
 			world.fast_load = false
-			if not _args.has("--cam="):
+			if not _has_camera_override:
 				player.global_position = Vector3(_spawn_point.x, gy0 + 0.25, _spawn_point.z)
 				player.velocity = Vector3.ZERO
 			player.enabled = true
@@ -549,7 +553,15 @@ func _process(delta: float) -> void:
 				remaster.build_grove_2026(Callable(self, "_ground_at"))
 				remaster.set_night_lights(is_night_or_dusk())
 			_spawn_initial_grove()
-			city_yard.build(self)
+			if city_yard.build(self) and not _args.has("--city-classic"):
+				player.start_city_voxel()
+				var p: Vector3 = city_yard.landmark()
+				if not _has_camera_override and p.is_finite():
+					var direction := p - player.global_position
+					player.yaw = atan2(-direction.x, -direction.z)
+					player.pitch = -.14
+				toast("BARRIO DEL CRUCE · 9 bloques · clic izq. minar · clic der. colocar · I recetas · E auto/portal")
+
 
 	if _started and (aircraft == null or not aircraft.is_piloting()):
 		_street_event(delta)

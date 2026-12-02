@@ -220,6 +220,12 @@ func set_voxel_avatar(active: bool, persist: bool = true) -> void:
 	if persist:
 		VoxelProfile.set_avatar(active)
 
+func start_city_voxel() -> void:
+	set_voxel_avatar(true, false)
+	slot = 8
+	_choose_block(VoxelProfile.block_index(), false)
+	_refresh_weapon_mesh()
+
 func _voxel_launch() -> bool:
 	if not _voxel_mode or not is_on_floor() or elytra.active:
 		return false
