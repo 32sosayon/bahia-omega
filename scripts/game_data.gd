@@ -1,18 +1,21 @@
 class_name GameData
 extends RefCounted
-## Resuelve rutas: usa res://gamedata (empaquetado, Android) o las carpetas externas del PC.
+## El modo Costa Violeta no requiere archivos externos.
+## BAHIA_GAMEDATA puede señalar una carpeta con la estructura de res://gamedata.
 
-static func bundled() -> bool:
-	return DirAccess.dir_exists_absolute("res://gamedata/sa") or FileAccess.file_exists("res://gamedata/sa/world_meta.json")
+static func root() -> String:
+	var custom := OS.get_environment("BAHIA_GAMEDATA").strip_edges()
+	return custom if not custom.is_empty() else "res://gamedata"
 
 static func sa_dir() -> String:
-	return "res://gamedata/sa" if bundled() else "C:/Users/Admin/Documents/saaaaa/godot_sa/data"
+	return root().path_join("sa")
 
 static func paths_file() -> String:
-	return "res://gamedata/sa_paths.json" if bundled() else "C:/Users/Admin/Documents/saaaaa/assets/sa_paths.json"
+	return root().path_join("sa_paths.json")
 
 static func gta_dir() -> String:
-	return "res://gamedata/gta" if bundled() else "C:/Users/Admin/Downloads/GT4-SAN_ANDREAS"
+	return root().path_join("gta")
 
 static func gta_data_dir() -> String:
-	return "res://gamedata/gta" if bundled() else "C:/Users/Admin/Downloads/GT4-SAN_ANDREAS/data"
+	var gta := gta_dir()
+	return gta.path_join("data") if DirAccess.dir_exists_absolute(gta.path_join("data")) else gta
