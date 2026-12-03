@@ -47,7 +47,10 @@ func _init() -> void:
 	assets = SAAssets.new(DATA_DIR)
 
 func _ready() -> void:
-	var meta = JSON.parse_string(FileAccess.get_file_as_string(DATA_DIR.path_join("world_meta.json")))
+	var meta: Variant = {}
+	var meta_path := DATA_DIR.path_join("world_meta.json")
+	if FileAccess.file_exists(meta_path):
+		meta = JSON.parse_string(FileAccess.get_file_as_string(meta_path))
 	if not (meta is Dictionary):
 		push_warning("SAMap: world_meta.json ausente o corrupto, el mapa no se cargara")
 		meta = {}
